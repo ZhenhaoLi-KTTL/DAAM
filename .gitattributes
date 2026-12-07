@@ -12,5 +12,9 @@
 *.woff2 binary
 *.ttf binary
 *.db binary
+*.db-wal binary
+*.db-shm binary
 *.sqlite binary
 *.onnx binary
+*.moc3 binary
+*.wav binary

@@ -1,0 +1,71 @@
+# === DAAM Private Data, Runtime & Agent Scratch (Mandatory) ===
+user_data/
+backups/
+.handoffs/
+.tmp_run/
+mcp_runtime.json
+**/mcp_runtime.json
+local_machine.yaml
+bootstrap.json
+diagnostics_*.zip
+logs/
+*.log
+
+# === Secrets & Local Dev Overrides ===
+.env
+.env.*
+!.env.example
+
+# === SQLite & Encrypted Sync Artifacts ===
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.bak
+*.pre_restore.bak
+*.jsonl.enc
+
+# === Python / uv ===
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# === Node / pnpm / React / Vite / TS ===
+node_modules/
+.pnpm-store/
+.vite/
+*.tsbuildinfo
+apps/desktop/dist/
+
+# === Rust / Tauri v2 ===
+target/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/schemas/
+**/*.rs.bk
+*.pdb
+
+# === Windows / IDE / Orca ===
+Thumbs.db
+Desktop.ini
+~$*
+*.lnk
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+.orca/
