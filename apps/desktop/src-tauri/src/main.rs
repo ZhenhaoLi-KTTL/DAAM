@@ -1,0 +1,154 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod bootstrap;
+mod runtime;
+mod shutdown;
+mod win_process;
+
+use std::sync::Mutex;
+
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::webview::NewWindowResponse;
+use tauri::{
+    Manager, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
+
+use bootstrap::Settings;
+use runtime::{Backend, RuntimeConfig};
+
+const WINDOW_LABELS: [&str; 3] = ["pet_window", "bubble_window", "workbench_window"];
+type Runtime = Mutex<Option<Backend>>;
+
+#[tauri::command]
+fn get_runtime_config(
+    window: WebviewWindow,
+    runtime: State<'_, Runtime>,
+) -> Result<RuntimeConfig, String> {
+    if !WINDOW_LABELS.contains(&window.label()) {
+        return Err("window is not allowed to access DAAM runtime configuration".into());
+    }
+    runtime
+        .lock()
+        .map_err(|_| "DAAM runtime lock failed".to_owned())?
+        .as_ref()
+        .map(|backend| backend.config().clone())
+        .ok_or_else(|| "DAAM runtime is stopping".to_owned())
+}
+
+fn show_workbench(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window(WINDOW_LABELS[2]) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn setup_windows(app: &tauri::App, settings: &Settings) -> tauri::Result<()> {
+    let dev_origin = app
+        .config()
+        .build
+        .dev_url
+        .as_ref()
+        .filter(|_| tauri::is_dev())
+        .map(|url| url.origin());
+    for (index, label) in WINDOW_LABELS.iter().enumerate() {
+        let allowed_dev_origin = dev_origin.clone();
+        let tool_window = index != 2;
+        let (width, height) = [(180.0, 220.0), (330.0, 140.0), (960.0, 680.0)][index];
+        WebviewWindowBuilder::new(app, *label, WebviewUrl::App("index.html".into()))
+            .title("DAAM")
+            .data_directory(settings.data_dir.join("WebView2"))
+            .inner_size(width, height)
+            .visible(index != 1)
+            .decorations(!tool_window)
+            .always_on_top(tool_window)
+            .skip_taskbar(tool_window)
+            .resizable(!tool_window)
+            .on_navigation(move |url| {
+                let origin = url.origin();
+                origin.ascii_serialization() == "http://tauri.localhost"
+                    || allowed_dev_origin.as_ref() == Some(&origin)
+            })
+            .on_new_window(|_, _| NewWindowResponse::Deny)
+            .build()?;
+    }
+
+    let open = MenuItem::with_id(app, "open", "打开工作台", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 DAAM", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut tray = TrayIconBuilder::new()
+        .tooltip("DAAM")
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_workbench(app),
+            "quit" => app.exit(0),
+            _ => {}
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let settings = Settings::load()?;
+    let mut context = tauri::generate_context!();
+    if tauri::is_dev() {
+        if !settings.dev_mode {
+            return Err("the Tauri dev build requires DAAM_DEV_MODE=1".into());
+        }
+        if let Some(port) = std::env::var_os("DAAM_VITE_PORT") {
+            let port = port
+                .to_str()
+                .and_then(|port| port.trim().parse::<u16>().ok())
+                .filter(|port| *port != 0)
+                .ok_or("DAAM_VITE_PORT must be an integer from 1 to 65535")?;
+            context.config_mut().build.dev_url = Some(format!("http://127.0.0.1:{port}").parse()?);
+        }
+    }
+    let mut builder = tauri::Builder::default();
+    if !settings.allow_multi_instance {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show_workbench(app)
+        }));
+    }
+    builder
+        .invoke_handler(tauri::generate_handler![get_runtime_config])
+        .setup(move |app| {
+            let backend = Backend::start(&settings)?;
+            app.manage(Runtime::new(Some(backend)));
+            setup_windows(app, &settings)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == WINDOW_LABELS[2] {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .build(context)?
+        .run(|app, event| {
+            if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+                if let Some(runtime) = app.try_state::<Runtime>() {
+                    let backend = runtime.lock().ok().and_then(|mut entry| entry.take());
+                    if let Some(backend) = backend {
+                        if let Err(error) = backend.stop() {
+                            eprintln!("DAAM backend shutdown used Job Object cleanup: {error}");
+                        }
+                    }
+                }
+            }
+        });
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("DAAM startup failed: {error}");
+        std::process::exit(1);
+    }
+}

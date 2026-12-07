@@ -35,5 +35,5 @@ PASS cycle 10/10 (prod): shutdown and exit in 227 ms
 
 ## 桌面接入待验证
 
-- 本次验证的是 Windows 上的真实 Python 子进程和两组来源配置。Tauri 应把计划中的 Windows Job Object 覆盖到入口及其解释器子进程。拟采用 Windows 在进程启动时分配 Job 的能力，消除先启动再分配之间的竞态。当前还需桌面前端入口，以及仓库规定的 Rust 依赖审批。官方 Tauri 模板使用 `tauri-build`、`serde`、`serde_json`，Win32 生命周期与系统随机数调用拟用 `windows-sys`。目前 `cargo check` 因缺少尚待创建的 Rust manifest 无法运行。[Tauri 配置文件](https://v2.tauri.app/develop/configuration-files/) · [Microsoft 进程启动属性](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute)
-- 浏览器和 WebView2 界面验收、Rust Job Object 回收与 M0 封板审查，以及 Day‑2 Antigravity 订阅止损判定仍待完成。Day‑1 的已知约束见 [AI 探针记录](../scripts/README.md)。
+- 后端交接时确认了 Windows 虚拟环境中的 PID 差异，因此拟在创建进程时分配 Job，避免先启动、后分配的竞态。用户随后批准四项 Rust 依赖，Tauri 已实现这一方案，并用真实进程和临时 WebView2 页面通过验证。依赖版本、Rust 闸门和窗口测试见 [M0 Tauri 薄壳](../apps/desktop/src-tauri/README.md)。
+- 实际桌面前端及 Chrome 联调、M0 封板审查，以及 Day‑2 Antigravity 订阅止损判定仍待完成。Day‑1 的已知约束见 [AI 探针记录](../scripts/README.md)。
