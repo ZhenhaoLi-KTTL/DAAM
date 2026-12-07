@@ -105,11 +105,17 @@ L:\DAAM\apps\desktop\src-tauri\target\debug\daam-desktop.exe
 - `pet`、`bubble`（0 个输入控件）、`workbench` 三窗均通过 `ws://127.0.0.1:18765/ws` 完成 `auth -> auth_ok -> window.ready -> state.snapshot`，并实测 `ping -> pong`、`state.sync_request -> state.snapshot`、`pet.interact` / `bubble.action -> error (action_unavailable)`。
 - 授权 `POST /internal/shutdown` 返回 `202` 后，三窗均收到 `system.shutdown` 与关闭码 `1001` 并进入 `stopped`（1.5s 内零自动重连），后端进程退出码 `0`；负向 401 用例确认停留在 `auth_failed` 且不建立 WS、不自动重连。
 
-### Tauri v2 (`custom-protocol` 嵌入 `apps/desktop/dist`) 状态与阻塞
+### Tauri v2 (`custom-protocol` 嵌入 `apps/desktop/dist`) 真机验证（已通过）
 
 - `cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline --features custom-protocol` **编译通过**（退出码 `0`），正式前端已嵌入 `daam-desktop.exe`。
-- **运行期环境阻塞**：当前代理运行于隔离桌面会话 `WinSta0\exebox-LLZ3SS5CKKOQUNCCRBQFXT5DIL`（非交互桌面 `WinSta0\Default`），直接启动 `daam-desktop.exe`（WebView2 Runtime `158.0.4370.61`）会在 `setup()` 创建 WebView2 窗口时触发 `HRESULT(0x80070578)`（“Invalid window handle.”）或 `HRESULT(0x8000FFFF)`（“Catastrophic failure”）而退出，且 Windows 系统托盘 `Shell_TrayWnd` 位于 `WinSta0\Default`。
-- **待用户在交互桌面实机补验项**：`daam-desktop.exe` 三窗通过 `get_runtime_config` 共享同一后端实例、UI 达到已连接态、以及点击托盘【退出 DAAM】回收后端进程树；M0 全应用十轮启停与封板盲审仍按 `AGENTS.md` 单独验收。
+- **交互桌面 (`WinSta0\Default`) 真机实测通过（2026-12-07）**：由用户在本地正常交互桌面使用 PowerShell `New-Item` 创建隔离 `DAAM_DATA_DIR`（`DAAM_KEYRING_BACKEND=memory`、`DAAM_LLM_MODE=replay`、`DAAM_DEV_MODE=0`）启动 `daam-desktop.exe` 后实测通过：
+  - `workbench_window` 与 `pet_window` 均正常显示 **`已连接`**（`运行来源: tauri`、`HTTP 200 · ok · m0-v1`、`LLM=replay`、`daam-sample-lumen`）。
+  - 点击工作台 **`发送 Ping`** 收到 `pong`，点击桌宠 **`轻戳`** 如实展示 `action_unavailable`。
+  - 右键系统托盘 **`退出 DAAM`** 后所有窗口退出，执行 `Get-CimInstance Win32_Process` 核查确认残留 `daam-desktop.exe` 与 `backend.launcher` 进程数为 `0`。
+- **测试环境已知坑位记录**：
+  1. 代理运行于隔离桌面 `WinSta0\exebox-*` 时，WebView2（`158.0.4370.61`）窗口创建会触发 `HRESULT(0x80070578)` / `0x8000FFFF`，因此 Tauri GUI 实机验证需在交互桌面 `WinSta0\Default` 执行。
+  2. Python 3.12 `tempfile.mkdtemp()` 在 Windows 上会剥离继承的 NTFS ACL（仅留 `OWNER RIGHTS`），导致 WebView2 弹窗无法读写 `EBWebView` 数据目录；后续启动 Tauri WebView2 的 Python 测试脚本须改用 `Path.mkdir()` 或 PowerShell `New-Item`（与 Rust `fs::create_dir_all` 一致）。
+- **范围同步**：按 [规划蓝图](../../docs/daam_planning.md) 第 8 节 2026-12-07 同步决定，托盘四大自救按钮与带正式前端的全应用 GUI 10 轮启停已顺延至 M1，Antigravity 运行期 Day-2 登录态探针按选项 B 持续实测；下一步执行 M0 封板盲审团验收。
 
 ### 脱敏证据目录（会话暂存，不入 Git）
 
