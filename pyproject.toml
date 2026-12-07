@@ -29,5 +29,7 @@ select = ["E", "F", "I"]
 
 [tool.pytest.ini_options]
 addopts = "--strict-markers"
+pythonpath = ["."]
 asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
 markers = ["invariant: verifies a frozen DAAM engineering invariant"]

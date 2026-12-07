@@ -2,6 +2,8 @@
 
 2026-12-07，Windows 11，`L:\DAAM`。上午冻结基线为 `761a7b9`。本次交付已完成工具链、静态检查和 Codex 单轮实测。Antigravity 订阅无头认证及程序化额度读数仍待验证。
 
+后续的启动、鉴权和关停实现及真机测试见 [M0 后端交接](../backend/README.md)。
+
 ## 工具链与检查范围
 
 - [`pyproject.toml`](../pyproject.toml) 按本回合审批声明 7 项直接运行依赖和 4 项直接开发依赖。`requires-python = ">=3.12,<3.13"` 是仓库冻结约束。`uv.lock` 固定实际解析版本及工件哈希。uv 0.12.10 用本机 CPython 3.12.14 建立 `.venv`。独立的空环境随后用同一锁文件和已缓存工件执行 `uv sync --locked --offline --python 3.12`，从 44 个锁定包中成功安装 38 个 Windows 所需包。已预热的 uv 缓存是离线重建的前提。uv 的锁定和缓存行为见 [uv 项目同步文档](https://docs.astral.sh/uv/concepts/projects/sync/)。
