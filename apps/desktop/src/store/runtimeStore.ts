@@ -121,10 +121,11 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
     })),
 
   setPhase: (phase, errorDetail = null) =>
-    set({
+    set((state) => ({
       phase,
       errorDetail,
-    }),
+      lastFeedback: phase === 'connected' ? state.lastFeedback : null,
+    })),
 
   setHealth: (health) => set({ health }),
 

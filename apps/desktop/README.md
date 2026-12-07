@@ -34,14 +34,27 @@ $env:NO_PROXY = '127.0.0.1,localhost,::1'
 .venv\Scripts\python.exe -m backend.launcher
 ```
 
-2. 以 `backend.launcher` stdout 输出的 `ready` JSON 实际 `port` 为准，另起终端在 `apps/desktop/` 启动 Vite（端口严格匹配 `DAAM_VITE_PORT`）：
+2. 在 gitignored 的 `apps/desktop/.env.local` 写入与步骤 1 完全一致的端口和令牌（注意区分后端端口 `DAAM_DEV_PORT` 与前端 Vite 端口 `DAAM_VITE_PORT`）：
+
+```ini
+# apps/desktop/.env.local（已被 .gitignore 忽略，绝不入 Git）
+DAAM_DEV_MODE=1
+# 后端 FastAPI 端口（须与步骤 1 launcher stdout 输出的 ready.port 一致）
+DAAM_DEV_PORT=18765
+# Vite 前端开发服务器端口（须与后端 CORS 白名单及浏览器地址一致）
+DAAM_VITE_PORT=5173
+DAAM_DATA_DIR=L:\DAAM\.tmp_run\dev-chrome
+DAAM_AUTH_TOKEN=<替换为步骤1生成的64位小写十六进制令牌>
+```
+
+3. 另起终端在 `apps/desktop/` 启动 Vite（会自动读取 `apps/desktop/.env.local` 中的 `DAAM_DEV_PORT`、`DAAM_VITE_PORT`、`DAAM_AUTH_TOKEN` 与 `DAAM_DATA_DIR`）：
 
 ```powershell
 Set-Location 'L:\DAAM\apps\desktop'
 pnpm dev
 ```
 
-3. 用 Chrome 打开以下三窗角色入口（保持浏览器默认安全策略开启）：
+4. 用 Chrome 打开以下三窗角色入口（保持浏览器默认安全策略开启）：
    - 桌宠窗：`http://127.0.0.1:5173/?window=pet`
    - 气泡窗：`http://127.0.0.1:5173/?window=bubble`
    - 工作台：`http://127.0.0.1:5173/?window=workbench`
@@ -60,7 +73,19 @@ $env:SCCACHE_DIR = 'L:\.cache\sccache'
 cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline --features custom-protocol
 ```
 
-构建产物落在 `apps/desktop/dist` 并由 `--features custom-protocol` 嵌入 `apps/desktop/src-tauri/target/debug/daam-desktop.exe`。在交互式桌面会话（`WinSta0\Default`）准备满足契约的隔离 `bootstrap.json` 后运行：
+构建产物落在 `apps/desktop/dist` 并由 `--features custom-protocol` 嵌入 `apps/desktop/src-tauri/target/debug/daam-desktop.exe`。在交互式桌面会话（`WinSta0\Default`）准备满足 [运行期 IPC 契约](../../docs/contracts/runtime_ipc.json) 的隔离 `bootstrap.json`（已 gitignore，禁止写入任何令牌或密钥；环境变量 `DAAM_DATA_DIR` / `DAAM_DEV_MODE` 优先级更高）：
+
+```json
+{
+  "schema_version": 1,
+  "repo_root": "L:\\DAAM",
+  "python_exe": ".venv\\Scripts\\python.exe",
+  "data_dir": "L:\\DAAM\\.tmp_run\\tauri-smoke\\data",
+  "dev_mode": false
+}
+```
+
+随后设置隔离环境变量并启动应用：
 
 ```powershell
 $env:DAAM_BOOTSTRAP_PATH = '<isolated-dir>\bootstrap.json'
@@ -75,7 +100,7 @@ L:\DAAM\apps\desktop\src-tauri\target\debug\daam-desktop.exe
 ## Vite 开发环境变量映射与构建隔离
 
 - [`vite.config.ts`](vite.config.ts) 锁定 `envPrefix: 'DAAM_PUBLIC_'`，不会把 `DAAM_*` 或 `VITE_*` 自动注入 `import.meta.env`。
-- Vite 固定监听 `host: '127.0.0.1'`、`port: DAAM_VITE_PORT`（默认 `5173`，`strictPort: true`），`server.fs.allow` 允许读取仓库根的 [`assets/sample-pack/pack.json`](../../assets/sample-pack/pack.json)。
+- Vite 固定监听 `host: '127.0.0.1'`、`port: DAAM_VITE_PORT`（默认 `5173`，`strictPort: true`）；`server.cors.origin` 收紧为仅允许 `http://127.0.0.1:<DAAM_VITE_PORT>` 与 `http://localhost:<DAAM_VITE_PORT>`，`server.fs.allow` 仅包含 `apps/desktop` 与 `assets/sample-pack`（用于读取 [`assets/sample-pack/pack.json`](../../assets/sample-pack/pack.json)）。
 - **显式开发映射（仅 `command === 'serve'`）**：从进程环境、gitignored `apps/desktop/.env*` 与仓库根 `.env*` 按顺序读取 `DAAM_DEV_MODE`、`DAAM_DEV_PORT`（默认 `18765`）、`DAAM_AUTH_TOKEN`（仅当 `DAAM_DEV_MODE === '1'` 且匹配 `^[0-9a-f]{64}$` 时映射）及 `DAAM_DATA_DIR`，注入编译期常量 `__DAAM_DEV_CONFIG__`。
 - **生产构建硬清零（`command === 'build'`）**：`__DAAM_DEV_CONFIG__` 静态替换为 `'null'`，且 [`App.tsx`](src/App.tsx) 以 `__DAAM_DEV_CONFIG__?.enabled` 保护开发角色栏，确保 `apps/desktop/dist` 不含任何开发令牌或 `chrome-dev` 逻辑。
 
@@ -105,6 +130,11 @@ L:\DAAM\apps\desktop\src-tauri\target\debug\daam-desktop.exe
 - `pet`、`bubble`（0 个输入控件）、`workbench` 三窗均通过 `ws://127.0.0.1:18765/ws` 完成 `auth -> auth_ok -> window.ready -> state.snapshot`，并实测 `ping -> pong`、`state.sync_request -> state.snapshot`、`pet.interact` / `bubble.action -> error (action_unavailable)`。
 - 授权 `POST /internal/shutdown` 返回 `202` 后，三窗均收到 `system.shutdown` 与关闭码 `1001` 并进入 `stopped`（1.5s 内零自动重连），后端进程退出码 `0`；负向 401 用例确认停留在 `auth_failed` 且不建立 WS、不自动重连。
 
+### Antigravity 运行期无头流式探针实测（已通过）
+
+- **真实订阅登录态实测通过（2026-12-07）**：在本机真实订阅登录态下执行 `agy.exe -p ... --output-format stream-json --print-timeout 40s`，返回 `status=SUCCESS`、耗时 `9.40s`、精确输出 `"Lumen: One step at a time."`、`input_tokens=11795`。
+- **接入与限额注记**：Antigravity 运行期流式路径无需触发止损；额度统计走本地 `usage` 累计，后续 M1/M1.5 正式接入时需精简工具集并使用空 `cwd` 降低耗时，同时配合本地 `DAAM_RUNTIME_DAILY_CAP` 控制日消耗。
+
 ### Tauri v2 (`custom-protocol` 嵌入 `apps/desktop/dist`) 真机验证（已通过）
 
 - `cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline --features custom-protocol` **编译通过**（退出码 `0`），正式前端已嵌入 `daam-desktop.exe`。
@@ -115,7 +145,7 @@ L:\DAAM\apps\desktop\src-tauri\target\debug\daam-desktop.exe
 - **测试环境已知坑位记录**：
   1. 代理运行于隔离桌面 `WinSta0\exebox-*` 时，WebView2（`158.0.4370.61`）窗口创建会触发 `HRESULT(0x80070578)` / `0x8000FFFF`，因此 Tauri GUI 实机验证需在交互桌面 `WinSta0\Default` 执行。
   2. Python 3.12 `tempfile.mkdtemp()` 在 Windows 上会剥离继承的 NTFS ACL（仅留 `OWNER RIGHTS`），导致 WebView2 弹窗无法读写 `EBWebView` 数据目录；后续启动 Tauri WebView2 的 Python 测试脚本须改用 `Path.mkdir()` 或 PowerShell `New-Item`（与 Rust `fs::create_dir_all` 一致）。
-- **范围同步**：按 [规划蓝图](../../docs/daam_planning.md) 第 8 节 2026-12-07 同步决定，托盘四大自救按钮与带正式前端的全应用 GUI 10 轮启停已顺延至 M1，Antigravity 运行期 Day-2 登录态探针按选项 B 持续实测；下一步执行 M0 封板盲审团验收。
+- **范围同步**：按 [规划蓝图](../../docs/daam_planning.md) 第 8 节 2026-12-07 同步决定，托盘四大自救按钮与带正式前端的全应用 GUI 10 轮启停已顺延至 M1；Antigravity 运行期流式探针已于 2026-12-07 在真实订阅登录态实测通过（无需触发止损），本轮完成 M0 盲审团前端阻塞项收口。
 
 ### 脱敏证据目录（会话暂存，不入 Git）
 

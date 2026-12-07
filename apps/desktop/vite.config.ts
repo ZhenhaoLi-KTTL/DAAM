@@ -23,6 +23,7 @@ function parsePort(raw: string | undefined, fallback: number, name: string): num
 export default defineConfig(({ command, mode }) => {
   const desktopRoot = dirFromImportMeta('.');
   const repoRoot = dirFromImportMeta('../..');
+  const samplePackRoot = dirFromImportMeta('../../assets/sample-pack');
   const nodeEnv =
     (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
 
@@ -59,8 +60,11 @@ export default defineConfig(({ command, mode }) => {
       host: '127.0.0.1',
       port: vitePort,
       strictPort: true,
+      cors: {
+        origin: [`http://127.0.0.1:${vitePort}`, `http://localhost:${vitePort}`],
+      },
       fs: {
-        allow: [repoRoot],
+        allow: [desktopRoot, samplePackRoot],
       },
     },
     build: {

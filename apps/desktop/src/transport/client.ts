@@ -235,7 +235,44 @@ class RuntimeSession {
       return false;
     }
 
-    const payload = (await response.json()) as HealthResponse;
+    let payload: HealthResponse;
+    try {
+      const parsed: unknown = await response.json();
+      if (gen !== this.generation) {
+        return false;
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('响应体不是有效 JSON 对象');
+      }
+      const candidate = parsed as Record<string, unknown>;
+      if (candidate.status !== 'ok' && candidate.status !== 'shutting_down') {
+        throw new Error(`status 字段无效 (${String(candidate.status)})`);
+      }
+      if (candidate.protocol_version !== 'm0-v1') {
+        throw new Error(`protocol_version 不匹配 (${String(candidate.protocol_version)})`);
+      }
+      if (
+        candidate.llm_mode !== 'mock' &&
+        candidate.llm_mode !== 'replay' &&
+        candidate.llm_mode !== 'live'
+      ) {
+        throw new Error(`llm_mode 字段无效 (${String(candidate.llm_mode)})`);
+      }
+      payload = {
+        status: candidate.status,
+        protocol_version: candidate.protocol_version,
+        llm_mode: candidate.llm_mode,
+      };
+    } catch (error) {
+      if (gen !== this.generation) {
+        return false;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      store.setPhase('disconnected', `HTTP /health 响应解析失败：${message}`);
+      store.appendLog('http', `<- HTTP ${response.status} /health 响应解析失败: ${message}`);
+      return false;
+    }
+
     store.setHealth({
       ...payload,
       httpStatus: response.status,

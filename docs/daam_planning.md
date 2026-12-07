@@ -253,7 +253,7 @@ UI 顶部常驻模式开关：**`自动省额（默认）` / `锁定 Codex` / `�
 
 | 阶段 | 务实周期 | 核心交付物（Just-in-Time 渐进验证） | 阶段验收标准 |
 | :--- | :---: | :--- | :--- |
-| **M0：探路与底座** | 7–10 天 | 立根 `AGENTS.md`（锁死 Tauri v2 规范）；**仅跑 AI 通道探针**（Antigravity 设 **2 天硬止损线**，按选项 B 持续实测真实登录态无头调用）；冻结 6 条契约；按 4 步竖切搭通极薄 Tauri 三窗（`bootstrap.json` 定位仓库，M0–M2 不打 MSI 安装包）↔ `.venv` `backend.launcher` FastAPI + SQLite 单写网关 + 托盘基础控制（打开工作台 / 退出 DAAM；四大自救按钮与带正式前端的全应用 GUI 10 轮启停已同步顺延至 M1） | 后端/Rust 10 轮启停零僵尸进程 + 正式前端真机三窗与托盘退出通过；Chrome（`DAAM_DEV_MODE=1`）和 Tauri 均无错联调；明确主力 AI 通道与兜底方案（Antigravity 运行期 Day-2 登录态探针按选项 B 持续实测，不阻塞 M0 封板） |
+| **M0：探路与底座** | 7–10 天 | 立根 `AGENTS.md`（锁死 Tauri v2 规范）；**仅跑 AI 通道探针**（Antigravity 运行期无头流式探针已于 2026-12-07 在真实订阅登录态实测通过，无需触发止损）；冻结 6 条契约；按 4 步竖切搭通极薄 Tauri 三窗（`bootstrap.json` 定位仓库，M0–M2 不打 MSI 安装包）↔ `.venv` `backend.launcher` FastAPI + SQLite 单写网关 + 托盘基础控制（打开工作台 / 退出 DAAM；四大自救按钮与带正式前端的全应用 GUI 10 轮启停已同步顺延至 M1） | 后端/Rust 10 轮启停零僵尸进程 + 正式前端真机三窗与托盘退出通过；Chrome（`DAAM_DEV_MODE=1`）和 Tauri 均无错联调；明确主力 AI 通道与兜底方案（Antigravity 运行期无头流式探针已在真实订阅登录态验证通过，额度统计走本地 `usage` 累计与 `DAAM_RUNTIME_DAILY_CAP`） |
 | **M1：真·可用 MVP** | 1–2 周 | `pet_window`（CSS 像素小人 + `allow-start-dragging`）+ `bubble_window`（纯展示）+ `workbench_window`；接 **1 条最稳 AI 通道** + OpenAI-compatible 降级口 + L0 模板；`Character Pack` 切换（首发普瑞塞斯）；本地今日日程列表 + 喝水/健身/学习账本打卡；每日验活热备（留 14 日+6 月）+ **同构加密快照导出/导入** + 托盘四大自救按钮（重启后台 / 召回桌宠 / 安全模式 / 脱敏诊断包）与带正式前端的全应用 10 轮启停验活 | 两周内每天开机就能陪聊、打卡、看今日安排，换电脑可 1 秒一键加密迁移状态 |
 | **M1.5：双 AI 与周额度** | 1 周 | 接入第 2 条 AI 通道 + 手动/自动省额路由；5h & 每周额度看板与燃尽曲线（调用后顺带刷新 + 401/429 立即熔断停轮询亮黄灯） | 自由切换 Codex/Gemini，随时掌控本周额度健康度且绝不触发账号风控 |
 | **M2a：只读中枢汇聚** | 1–2 周 | **按需先跑日历/Gmail 探针 + 陪你 3 分钟配好 Gmail 小号自动过滤转发 & Google OAuth 切 In Production**；只读汇聚 Google 日历 + Gmail 小号 IMAP + 本地 Git（`--no-optional-locks`）+ GitHub；上线薄代理 `daam-mcp` + 邮件草稿箱 + 晨报/晚报 | 问桌宠“这周项目和邮件有什么要紧事”，基于真实数据秒答且物理隔离主力邮箱隐私 |
@@ -263,7 +263,7 @@ UI 顶部常驻模式开关：**`自动省额（默认）` / `锁定 Codex` / `�
 | **M5：双 AI 协同开发** | 远期 | 外部独立式 `Gemini × Codex` 协同工作流 + `git worktree` + 高危人工审批 + 三道硬熔断 + 桌宠 `background_jobs` 流水线看板 | 对信任的个人仓库下达模块需求，自动完成架构/前端 → 编码单测 → 交叉验收，你最终拍板合并 |
 
 > [!NOTE]
-> **2026-12-07 M0→M1 范围同步变更说明**：经 M0 真机联调验证后拍板确认——① 托盘四大自救按钮与带正式前端的全应用 GUI 10 轮启停同步顺延至 **M1**（随真实业务日志、热备与可拖拽桌宠一并落地，避免 M0 编写空壳；M0 阶段已通过后端 10 轮、Rust Job Object 10 轮及正式前端真机三窗与托盘退出验证）；② Antigravity 运行期通道按**选项 B** 保留 Day-2 真实登录态无头实测跟踪，不阻塞 M0 封板与盲审。
+> **2026-12-07 M0→M1 范围同步变更说明**：经 M0 真机联调验证后拍板确认——① 托盘四大自救按钮与带正式前端的全应用 GUI 10 轮启停同步顺延至 **M1**（随真实业务日志、热备与可拖拽桌宠一并落地，避免 M0 编写空壳；M0 阶段已通过后端 10 轮、Rust Job Object 10 轮及正式前端真机三窗与托盘退出验证）；② Antigravity 运行期无头流式探针（`agy.exe -p ... --output-format stream-json --print-timeout 40s`）已于 2026-12-07 在用户本机真实订阅登录态验证通过（`status=SUCCESS`、耗时 `9.40s`、精确返回 `"Lumen: One step at a time."`、`input_tokens=11795`），无需触发流式止损，额度统计走本地 `usage` 累计与 `DAAM_RUNTIME_DAILY_CAP`（M1/M1.5 正式接入时将精简工具与使用空 `cwd` 降耗时）。
 
 ---
 
