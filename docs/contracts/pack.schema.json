@@ -1,0 +1,292 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://daam.local/contracts/pack.schema.json",
+  "title": "DAAM Character Pack Manifest (M0 Frozen)",
+  "description": "Frozen M0 Character Pack manifest contract with strict 8-state Avatar FSM and path-traversal guards.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "display_name",
+    "version",
+    "author",
+    "license",
+    "is_sample",
+    "description",
+    "avatar",
+    "theme"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "is_sample": {
+      "type": "boolean"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 400
+    },
+    "avatar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "renderer",
+        "default_state",
+        "window_size",
+        "fsm_states"
+      ],
+      "properties": {
+        "renderer": {
+          "type": "string",
+          "enum": [
+            "css_sprite",
+            "static_image",
+            "live2d"
+          ]
+        },
+        "default_state": {
+          "type": "string",
+          "const": "idle"
+        },
+        "window_size": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "width",
+            "height"
+          ],
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 120,
+              "maximum": 400
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 120,
+              "maximum": 440
+            }
+          }
+        },
+        "fsm_states": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "idle",
+            "listening",
+            "thinking",
+            "speaking",
+            "happy",
+            "concerned",
+            "reminding",
+            "sleepy"
+          ],
+          "properties": {
+            "idle": {
+              "$ref": "#/$defs/AvatarStateAsset"
+            },
+            "listening": {
+              "$ref": "#/$defs/AvatarStateAsset"
+            },
+            "thinking": {
+              "$ref": "#/$defs/AvatarStateAsset"
+            },
+            "speaking": {
+              "$ref": "#/$defs/AvatarStateAsset"
+            },
+            "happy": {
+              "$ref": "#/$defs/AvatarStateAsset"
+            },
+            "concerned": {
+              "$ref": "#/$defs/AvatarStateAsset"
+            },
+            "reminding": {
+              "$ref": "#/$defs/AvatarStateAsset"
+            },
+            "sleepy": {
+              "$ref": "#/$defs/AvatarStateAsset"
+            }
+          }
+        }
+      }
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "persona": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SafeRelativePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "templates": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SafeRelativePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "voice": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SafeRelativePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "theme": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SafeRelativePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "theme": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accent_color",
+        "surface_color",
+        "text_color",
+        "bubble_border_color"
+      ],
+      "properties": {
+        "accent_color": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "surface_color": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "text_color": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "bubble_border_color": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        }
+      }
+    },
+    "l0_templates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "greeting": {
+          "type": "string",
+          "minLength": 1
+        },
+        "poke": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reminder_default": {
+          "type": "string",
+          "minLength": 1
+        },
+        "offline_fallback": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  },
+  "$defs": {
+    "SafeRelativePath": {
+      "type": "string",
+      "pattern": "^(?!/)(?!.*\\.\\.)[A-Za-z0-9._/-]+$"
+    },
+    "AvatarStateAsset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "asset",
+        "frames",
+        "fps",
+        "loop",
+        "fallback_glyph"
+      ],
+      "properties": {
+        "asset": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SafeRelativePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "fps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "loop": {
+          "type": "boolean"
+        },
+        "fallback_glyph": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    }
+  }
+}

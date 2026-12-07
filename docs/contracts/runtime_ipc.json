@@ -1,0 +1,336 @@
+{
+  "contract_name": "daam.runtime_ipc",
+  "contract_version": "m0-v1",
+  "status": "frozen-m0",
+  "precedence": "AGENTS.md",
+  "network_invariants": {
+    "loopback_host": "127.0.0.1",
+    "loopback_rule": "Frontend API and WebSocket clients MUST hardcode 127.0.0.1 and NEVER use localhost.",
+    "no_proxy": [
+      "127.0.0.1",
+      "localhost",
+      "::1"
+    ],
+    "trust_env": false
+  },
+  "bootstrap_json": {
+    "gitignored": true,
+    "description": "Machine-local repository locator for M0-M2 (no MSI installer); MUST NOT store secrets or auth tokens.",
+    "lookup_order": [
+      "Env DAAM_BOOTSTRAP_PATH (explicit file path, if set)",
+      "<DAAM_DATA_DIR>/bootstrap.json (defaults to %LOCALAPPDATA%\\DAAM\\bootstrap.json)",
+      "<repo_root>/bootstrap.json (repo-root gitignored file for tauri dev)"
+    ],
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "DAAM Bootstrap Locator (M0 Frozen)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "repo_root",
+        "python_exe"
+      ],
+      "properties": {
+        "schema_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "repo_root": {
+          "type": "string",
+          "minLength": 3,
+          "description": "Absolute Windows path to the local DAAM repository root."
+        },
+        "python_exe": {
+          "type": "string",
+          "default": ".venv\\Scripts\\python.exe",
+          "pattern": "python\\.exe$",
+          "description": "Relative to repo_root or absolute path to python.exe; pythonw.exe is strictly forbidden."
+        },
+        "data_dir": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional machine-local data directory override; env DAAM_DATA_DIR takes precedence."
+        },
+        "dev_mode": {
+          "type": "boolean",
+          "description": "Optional default dev mode flag; env DAAM_DEV_MODE takes precedence."
+        }
+      }
+    }
+  },
+  "process_launch": {
+    "executable": "<repo_root>\\.venv\\Scripts\\python.exe",
+    "forbidden_executables": [
+      "pythonw.exe"
+    ],
+    "args": [
+      "-m",
+      "backend.launcher"
+    ],
+    "forbidden_args": [
+      "--reload"
+    ],
+    "token_cli_args_forbidden": true,
+    "windows_creation_flags": {
+      "CREATE_NO_WINDOW": "0x08000000"
+    },
+    "job_object": "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
+    "single_instance": "tauri-plugin-single-instance",
+    "single_instance_bypass_env": "DAAM_ALLOW_MULTI_INSTANCE=1",
+    "uac_policy": "forbidden",
+    "injected_env_vars": [
+      "DAAM_AUTH_TOKEN",
+      "DAAM_DATA_DIR",
+      "DAAM_DEV_MODE",
+      "DAAM_DEV_PORT",
+      "DAAM_VITE_PORT",
+      "DAAM_LLM_MODE",
+      "DAAM_RUNTIME_DAILY_CAP",
+      "DAAM_KEYRING_BACKEND",
+      "NO_PROXY"
+    ],
+    "python_subprocess_rule": "All external CLI invocations (e.g., codex, git) MUST route through backend/ai_runtime/proc.py using shutil.which and CREATE_NO_WINDOW; shell=True is strictly forbidden."
+  },
+  "launcher_stdout_ready": {
+    "description": "backend.launcher binds 127.0.0.1:0 (prod) or 127.0.0.1:<DAAM_DEV_PORT|18765> (DAAM_DEV_MODE=1), flushes exactly one NDJSON line to stdout (flush=True), then hands the bound socket to uvicorn. All logs go to stderr or log files; stdout MUST NEVER emit any token.",
+    "handshake_timeout_ms": 10000,
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "DAAM Launcher Ready Event (M0 Frozen)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "host",
+        "port",
+        "pid",
+        "protocol_version"
+      ],
+      "properties": {
+        "event": {
+          "type": "string",
+          "const": "ready"
+        },
+        "host": {
+          "type": "string",
+          "const": "127.0.0.1"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "pid": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "protocol_version": {
+          "type": "string",
+          "const": "m0-v1"
+        }
+      }
+    },
+    "example": {
+      "event": "ready",
+      "host": "127.0.0.1",
+      "port": 18765,
+      "pid": 12345,
+      "protocol_version": "m0-v1"
+    }
+  },
+  "tauri_ipc": {
+    "command": "get_runtime_config",
+    "accessible_windows": [
+      "pet_window",
+      "bubble_window",
+      "workbench_window"
+    ],
+    "returns_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "Tauri get_runtime_config Payload (M0 Frozen)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "http_base_url",
+        "ws_url",
+        "port",
+        "auth_token",
+        "dev_mode",
+        "data_dir",
+        "protocol_version"
+      ],
+      "properties": {
+        "http_base_url": {
+          "type": "string",
+          "pattern": "^http://127\\.0\\.0\\.1:[0-9]{1,5}$"
+        },
+        "ws_url": {
+          "type": "string",
+          "pattern": "^ws://127\\.0\\.0\\.1:[0-9]{1,5}/ws$"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "auth_token": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "dev_mode": {
+          "type": "boolean"
+        },
+        "data_dir": {
+          "type": "string",
+          "minLength": 1
+        },
+        "protocol_version": {
+          "type": "string",
+          "const": "m0-v1"
+        }
+      }
+    },
+    "dev_browser_fallback": "When running in standalone Chrome without Tauri (DAAM_DEV_MODE=1), frontend reads DAAM_DEV_PORT (default 18765) and local dev token from gitignored .env.local while still hardcoding 127.0.0.1."
+  },
+  "http_auth_and_cors": {
+    "header_name": "X-DAAM-Token",
+    "env_var": "DAAM_AUTH_TOKEN",
+    "token_format": "32 random bytes encoded as 64 lowercase hex chars (^[0-9a-f]{64}$), verified with hmac.compare_digest",
+    "allow_options_without_token": true,
+    "cors_middleware_registration_order": "last",
+    "cors_rule": "CORSMiddleware MUST be registered last so 401/403/500 responses preserve CORS headers.",
+    "allowed_origins_prod": [
+      "http://tauri.localhost",
+      "https://tauri.localhost"
+    ],
+    "allowed_origins_dev": [
+      "http://tauri.localhost",
+      "https://tauri.localhost",
+      "http://127.0.0.1:<DAAM_VITE_PORT|5173>",
+      "http://localhost:<DAAM_VITE_PORT|5173>"
+    ],
+    "allowed_host_pattern": "^127\\.0\\.0\\.1(:[0-9]{1,5})?$"
+  },
+  "internal_shutdown": {
+    "method": "POST",
+    "path": "/internal/shutdown",
+    "rust_transport": "std::net::TcpStream",
+    "required_headers": [
+      "Host",
+      "X-DAAM-Token",
+      "Content-Type"
+    ],
+    "request_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "Internal Shutdown Request (M0 Frozen)",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": [
+            "app_exit",
+            "restart",
+            "panic"
+          ],
+          "default": "app_exit"
+        }
+      }
+    },
+    "response_status": [
+      200,
+      202
+    ],
+    "response_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "Internal Shutdown Response (M0 Frozen)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "shutting_down"
+        }
+      }
+    },
+    "rust_wait_timeout_ms": 2000,
+    "backend_steps": [
+      "broadcast system.shutdown & close WS with 1001",
+      "flush writes & execute PRAGMA wal_checkpoint(TRUNCATE)",
+      "remove <DAAM_DATA_DIR>/run/mcp_runtime.json",
+      "exit 0"
+    ]
+  },
+  "mcp_runtime_json": {
+    "path": "<DAAM_DATA_DIR>/run/mcp_runtime.json",
+    "write_mode": "atomic_temp_and_replace",
+    "permissions_note": "Inherits %LOCALAPPDATA% current-user-only NTFS ACL; if icacls is ever used, MUST reference current user SID (never localized username). Never place in repo or cloud sync directories.",
+    "token_isolation": "scoped_token MUST be an independent 32-byte random hex string distinct from DAAM_AUTH_TOKEN, restricted to least-privilege MCP read/propose endpoints (cannot call /internal/shutdown, commit proposals directly, or read keyring secrets).",
+    "recovery_rule": "On connection error or HTTP 401, daam-mcp re-reads mcp_runtime.json once and retries.",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "DAAM MCP Runtime Discovery File (M0 Frozen)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "pid",
+        "host",
+        "port",
+        "http_base_url",
+        "scoped_token",
+        "token_scope",
+        "started_at"
+      ],
+      "properties": {
+        "schema_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "pid": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "host": {
+          "type": "string",
+          "const": "127.0.0.1"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "http_base_url": {
+          "type": "string",
+          "pattern": "^http://127\\.0\\.0\\.1:[0-9]{1,5}$"
+        },
+        "scoped_token": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "token_scope": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "mcp:read",
+              "mcp:propose"
+            ]
+          }
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  }
+}

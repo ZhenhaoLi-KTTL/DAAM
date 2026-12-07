@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "id": "daam-sample-lumen",
+  "name": "Lumen",
+  "display_name": "Lumen（公开占位示例）",
+  "version": "0.1.0",
+  "author": "DAAM Project",
+  "license": "MIT",
+  "is_sample": true,
+  "description": "Original public placeholder character pack demonstrating the frozen DAAM pack.json and 8-state Avatar FSM contract.",
+  "avatar": {
+    "renderer": "css_sprite",
+    "default_state": "idle",
+    "window_size": {
+      "width": 180,
+      "height": 220
+    },
+    "fsm_states": {
+      "idle": {
+        "asset": null,
+        "frames": 1,
+        "fps": 0,
+        "loop": true,
+        "fallback_glyph": "IDLE",
+        "caption": "待机中"
+      },
+      "listening": {
+        "asset": null,
+        "frames": 1,
+        "fps": 0,
+        "loop": true,
+        "fallback_glyph": "LISTEN",
+        "caption": "聆听中"
+      },
+      "thinking": {
+        "asset": null,
+        "frames": 1,
+        "fps": 0,
+        "loop": true,
+        "fallback_glyph": "THINK",
+        "caption": "思考中"
+      },
+      "speaking": {
+        "asset": null,
+        "frames": 1,
+        "fps": 0,
+        "loop": true,
+        "fallback_glyph": "SPEAK",
+        "caption": "回应中"
+      },
+      "happy": {
+        "asset": null,
+        "frames": 1,
+        "fps": 0,
+        "loop": true,
+        "fallback_glyph": "HAPPY",
+        "caption": "心情不错"
+      },
+      "concerned": {
+        "asset": null,
+        "frames": 1,
+        "fps": 0,
+        "loop": true,
+        "fallback_glyph": "CONCERN",
+        "caption": "需要留意"
+      },
+      "reminding": {
+        "asset": null,
+        "frames": 1,
+        "fps": 0,
+        "loop": true,
+        "fallback_glyph": "REMIND",
+        "caption": "日程提醒"
+      },
+      "sleepy": {
+        "asset": null,
+        "frames": 1,
+        "fps": 0,
+        "loop": true,
+        "fallback_glyph": "SLEEP",
+        "caption": "休整模式"
+      }
+    }
+  },
+  "files": {
+    "persona": null,
+    "templates": null,
+    "voice": null,
+    "theme": null
+  },
+  "theme": {
+    "accent_color": "#38BDF8",
+    "surface_color": "#0F172A",
+    "text_color": "#F8FAFC",
+    "bubble_border_color": "#334155"
+  },
+  "l0_templates": {
+    "greeting": "本地桌面助手已就绪，随时可以开始今天的工作。",
+    "poke": "我在呢，有什么需要确认的事项吗？",
+    "reminder_default": "到了预设的提醒时间，请看一眼下一步安排。",
+    "offline_fallback": "当前处于本地离线回退模式，基础提醒与记录仍可正常工作。"
+  }
+}

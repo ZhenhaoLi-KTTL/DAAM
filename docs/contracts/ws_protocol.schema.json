@@ -1,0 +1,635 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://daam.local/contracts/ws_protocol.schema.json",
+  "title": "DAAM WebSocket Protocol (M0 Frozen)",
+  "description": "Frozen M0 WebSocket handshake, security invariants, and three-window event schema.",
+  "x-daam-transport": {
+    "url_template": "ws://127.0.0.1:<port>/ws",
+    "query_token_forbidden": true,
+    "forbidden_query_params": [
+      "token",
+      "auth",
+      "access_token",
+      "X-DAAM-Token"
+    ],
+    "first_frame_auth_timeout_ms": 3000,
+    "origin_allowlist_prod": [
+      "http://tauri.localhost",
+      "https://tauri.localhost"
+    ],
+    "origin_allowlist_dev": [
+      "http://tauri.localhost",
+      "https://tauri.localhost",
+      "http://127.0.0.1:<DAAM_VITE_PORT|5173>",
+      "http://localhost:<DAAM_VITE_PORT|5173>"
+    ],
+    "host_allowlist_pattern": "^127\\.0\\.0\\.1(:[0-9]{1,5})?$",
+    "close_codes": {
+      "1000": "normal_closure",
+      "1001": "server_shutdown",
+      "4001": "auth_failed_or_3s_timeout",
+      "4002": "protocol_or_schema_violation",
+      "4003": "forbidden_query_token_or_invalid_origin_host",
+      "4008": "heartbeat_timeout"
+    },
+    "window_roles": [
+      "pet",
+      "bubble",
+      "workbench"
+    ],
+    "bubble_window_rule": "bubble_window is strictly display-only with clickable action buttons and MUST NEVER contain a text input."
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ClientMessage"
+    },
+    {
+      "$ref": "#/$defs/ServerMessage"
+    }
+  ],
+  "$defs": {
+    "WindowRole": {
+      "type": "string",
+      "enum": [
+        "pet",
+        "bubble",
+        "workbench"
+      ]
+    },
+    "AvatarState": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "listening",
+        "thinking",
+        "speaking",
+        "happy",
+        "concerned",
+        "reminding",
+        "sleepy"
+      ]
+    },
+    "HealthStatus": {
+      "type": "string",
+      "enum": [
+        "green",
+        "yellow",
+        "red"
+      ]
+    },
+    "KillSwitchMode": {
+      "type": "string",
+      "enum": [
+        "normal",
+        "dnd",
+        "kill"
+      ]
+    },
+    "LlmMode": {
+      "type": "string",
+      "enum": [
+        "mock",
+        "replay",
+        "live"
+      ]
+    },
+    "BubbleAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action_id",
+        "label"
+      ],
+      "properties": {
+        "action_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "style": {
+          "type": "string",
+          "enum": [
+            "primary",
+            "secondary",
+            "danger"
+          ]
+        }
+      }
+    },
+    "BubblePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bubble_id",
+        "text",
+        "severity",
+        "actions"
+      ],
+      "properties": {
+        "bubble_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "info",
+            "reminder",
+            "warning",
+            "proposal"
+          ]
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BubbleAction"
+          }
+        },
+        "auto_dismiss_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "ClientMessage": {
+      "oneOf": [
+        {
+          "title": "ClientAuthFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "token",
+            "window"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "auth"
+            },
+            "token": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "window": {
+              "$ref": "#/$defs/WindowRole"
+            },
+            "client_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "title": "ClientPingFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ping"
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        {
+          "title": "ClientWindowReadyFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "window"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "window.ready"
+            },
+            "window": {
+              "$ref": "#/$defs/WindowRole"
+            }
+          }
+        },
+        {
+          "title": "ClientStateSyncRequestFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "state.sync_request"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "title": "ClientPetInteractFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "action"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pet.interact"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "poke",
+                "click",
+                "double_click",
+                "drag_start",
+                "drag_end"
+              ]
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "title": "ClientBubbleActionFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "bubble_id",
+            "action_id"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "bubble.action"
+            },
+            "bubble_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "action_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "ServerMessage": {
+      "oneOf": [
+        {
+          "title": "ServerAuthOkFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "protocol_version",
+            "connection_id",
+            "window",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "auth_ok"
+            },
+            "protocol_version": {
+              "type": "string",
+              "const": "m0-v1"
+            },
+            "connection_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "window": {
+              "$ref": "#/$defs/WindowRole"
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        {
+          "title": "ServerPongFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pong"
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        {
+          "title": "ServerErrorFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "code",
+            "message",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "error"
+            },
+            "code": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string"
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "title": "ServerStateSnapshotFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "avatar_state",
+            "active_pack_id",
+            "runtime_health",
+            "kill_switch_mode",
+            "llm_mode",
+            "active_bubble",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "state.snapshot"
+            },
+            "avatar_state": {
+              "$ref": "#/$defs/AvatarState"
+            },
+            "active_pack_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "runtime_health": {
+              "$ref": "#/$defs/HealthStatus"
+            },
+            "kill_switch_mode": {
+              "$ref": "#/$defs/KillSwitchMode"
+            },
+            "llm_mode": {
+              "$ref": "#/$defs/LlmMode"
+            },
+            "active_bubble": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/BubblePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        {
+          "title": "ServerAvatarStateChangedFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "state",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "avatar.state_changed"
+            },
+            "state": {
+              "$ref": "#/$defs/AvatarState"
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "previous_state": {
+              "$ref": "#/$defs/AvatarState"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "ttl_ms": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "title": "ServerBubbleShowFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "bubble",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "bubble.show"
+            },
+            "bubble": {
+              "$ref": "#/$defs/BubblePayload"
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        {
+          "title": "ServerBubbleDismissFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "bubble.dismiss"
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "bubble_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "user_action",
+                "timeout",
+                "replaced",
+                "manual"
+              ]
+            }
+          }
+        },
+        {
+          "title": "ServerWorkbenchNavigateFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "route",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "workbench.navigate"
+            },
+            "route": {
+              "type": "string",
+              "enum": [
+                "today",
+                "calendar",
+                "proposals",
+                "profile",
+                "quota",
+                "health"
+              ]
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "highlight_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "title": "ServerSystemHealthChangedFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "status",
+            "kill_switch_mode",
+            "summary",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "system.health_changed"
+            },
+            "status": {
+              "$ref": "#/$defs/HealthStatus"
+            },
+            "kill_switch_mode": {
+              "$ref": "#/$defs/KillSwitchMode"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        {
+          "title": "ServerSystemShutdownFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "reason",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "system.shutdown"
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "app_exit",
+                "restart",
+                "panic"
+              ]
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
