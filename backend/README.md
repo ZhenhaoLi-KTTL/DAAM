@@ -1,5 +1,17 @@
 # DAAM 后端
 
+## M1-S3 今日日程与习惯账本交接
+
+2026-12-08，Windows 11、Python 3.12.14。后端在 M1-S2 前端提交 `35246cf` 上实现 Today、任务、时间块、例程和习惯账本。四张表及索引沿用 SQLite schema 1。所有写入和 HLC 分配都在 `Database.write()` 的同一事务内完成。Today 读取使用同一 SQLite 快照，避免日程与打卡数据来自不同提交。普通实体使用 UUIDv7，Python 3.12 的实现复用标准库随机字节并按 RFC 9562 排列版本与时间字段。[HTTP 契约](../docs/contracts/openapi.json) · [后端实现](today/service.py) · [RFC 9562 §5.7](https://www.rfc-editor.org/rfc/rfc9562.html#section-5.7)
+
+- 工作台通过 `GET /api/v1/today?date=YYYY-MM-DD` 读取所选日期，省略日期时使用后端本机日历日。任务包含无截止日及所选日期到期的记录。`GET /api/v1/tasks` 默认包含已完成项，传 `include_completed=false` 可隐藏 `done`。任务进入 `done` 时写 `completed_at`，离开时清空。时间块以 UTC 保存和返回，按本机日历日展示与当天有重叠的记录。时间块不包含结束时刻，因此当天零点结束的时间块属于前一天。Windows 本机时区转换对部分历史或边界日期不可用时，使用 UTC 日历日。[路由实现](today/routes.py)
+- `GET /api/v1/routines` 返回可管理的未删除例程，Today 只显示启用项。首次启动且表内没有任何行时一次性写入 `routine:water`、`routine:fitness` 和 `routine:study`。喝水目标默认为 8 杯，以便逐次打卡。健身和学习均为每日一次，三个例程每周各有一枚请假盾。目标和请假盾额度可编辑。保留软删除行使启动时能够识别已经初始化过的数据库。
+- `POST /api/v1/habits/check-in` 返回结算条目和所选日的汇总。Today 的 `RoutineTodaySummary` 用冻结契约中的 `entries` 字段提供该日明细。`today_total` 只累计 `check_in` 的 `value`，达到目标后 `completed_today` 才为真。请假盾可保持连续天数，周额度按所选日所在周的周一至周日结算。对已经生效的同日盾重复提交不会多扣。额度用完时，新增请假盾得到 `409`。
+- 每日一次的打卡、请假盾和跳过使用同一个日结算 ID。多次打卡的客户端可为每次操作生成一个非纯数字 `client_key`，重试时沿用该值。省略该字段会分配下一数字序号并新增一次打卡，分配时保留撤销记录占用的序号。撤销通过 `DELETE /api/v1/habits/entries/{entry_id}` 软删除条目，再次提交同键会用较新的 HLC 恢复该行。[确定性键交接](../docs/contracts/m1_architecture_and_handoff.md#24-hlc-lite--deterministic-habit-key-rules)
+- 提交成功后向已鉴权窗口广播 `today.updated`。`entity_id` 是变更记录的 ID，请假盾和撤销使用账本条目 ID。例程、无截止日任务、跨日时间块和跨日移动可返回 `date: null`，工作台可直接刷新当前视图。历史打卡可能影响后续连续天数和该周的额度，收到习惯账本事件时也应刷新当前视图。打卡同时使用激活角色包的分类模板、`checkin_success.default` 或 `grace_shield_used` 驱动头像与气泡。无 YAML 时使用后端内置短句。反馈完全在本地生成，AI 用量保持为零。[WebSocket 契约](../docs/contracts/ws_protocol.schema.json) · [窗口状态实现](ws.py)
+
+锁定环境的 Ruff、101 项 pytest 和静态红线检查通过。Today 新增 21 项测试，覆盖 HTTP 与 WS 契约、软删除 HLC、默认例程重启、确定性键、并发写入、ISO 周结算和本地角色反馈。测试库使用隔离的 `DAAM_DATA_DIR` 与内存 keyring。TypeScript、ESLint 和临时副本中使用预热缓存的离线 Cargo 检查也通过。工作台接入由 `agy` 的 M1-S3 前端交接继续。[Today 回归测试](tests/test_today.py)
+
 ## M1-S2 聊天与 AI 设置交接
 
 2026-12-08，Windows 11、Python 3.12.14。以提交 `3d3d78a` 为起点，后端已实现聊天、取消、分页、AI 配置与备用通道测试。前端接入以冻结的 [HTTP 契约](../docs/contracts/openapi.json) 和 [WebSocket 契约](../docs/contracts/ws_protocol.schema.json) 为准。

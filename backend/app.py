@@ -27,6 +27,8 @@ from backend.persona_memory.packs import (
     pack_file,
 )
 from backend.security import TOKEN_HEADER, host_allowed, valid_token
+from backend.today.routes import today_router
+from backend.today.service import TodayService
 from backend.ws import ShutdownReason, WindowConnections
 
 
@@ -86,6 +88,7 @@ def create_app(
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.include_router(chat.router())
+    app.include_router(today_router(TodayService(database), windows))
 
     @app.exception_handler(SecretsUnavailable)
     async def keyring_unavailable(_request, _error):

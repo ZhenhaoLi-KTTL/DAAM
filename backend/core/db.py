@@ -131,9 +131,11 @@ class Database:
             self._write_state(connection, key, value)
 
     @contextmanager
-    def read(self) -> Iterator[sqlite3.Connection]:
+    def read(self, *, snapshot: bool = False) -> Iterator[sqlite3.Connection]:
         with self._connection() as connection:
             connection.execute("PRAGMA query_only = ON")
+            if snapshot:
+                connection.execute("BEGIN")
             yield connection
 
     @contextmanager

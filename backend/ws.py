@@ -287,6 +287,41 @@ class WindowConnections:
         self.active_bubble = None
         return {"type": "bubble.dismiss", "bubble_id": bubble_id, "reason": reason}
 
+    def show_bubble(self, text: str) -> list[dict]:
+        messages = []
+        if self.active_bubble:
+            messages.append(self.dismiss_bubble("replaced"))
+        self.active_bubble = {
+            "bubble_id": uuid4().hex,
+            "text": text,
+            "severity": "info",
+            "actions": [
+                {"action_id": "acknowledge", "label": "知道了", "style": "primary"},
+                {"action_id": "dismiss", "label": "关闭", "style": "secondary"},
+            ],
+        }
+        return [*messages, {"type": "bubble.show", "bubble": self.active_bubble}]
+
+    async def today_event(
+        self, frame: dict, *, feedback: tuple[str, str] | None = None
+    ) -> None:
+        async with self._state_lock:
+            messages = [frame]
+            if feedback is not None:
+                category, entry_type = feedback
+                templates = self.active_pack.templates if self.active_pack else None
+                if entry_type == "grace_shield":
+                    text = choice(templates["grace_shield_used"]) if templates else "已使用请假盾。"
+                elif templates:
+                    success = templates["checkin_success"]
+                    text = choice(success.get(category, success["default"]))
+                else:
+                    text = "已记录跳过。" if entry_type == "skip" else "打卡已记录。"
+                state = "idle" if entry_type == "skip" else "happy"
+                messages.append(self.set_avatar(state, "habits.check_in"))
+                messages.extend(self.show_bubble(text))
+            await self.broadcast(*messages)
+
     async def pet_interact(self, frame: PetInteract) -> None:
         state = {
             "poke": "happy",
@@ -311,18 +346,7 @@ class WindowConnections:
 
         messages = [self.set_avatar(state, frame.action)]
         if text:
-            if self.active_bubble:
-                messages.append(self.dismiss_bubble("replaced"))
-            self.active_bubble = {
-                "bubble_id": uuid4().hex,
-                "text": text,
-                "severity": "info",
-                "actions": [
-                    {"action_id": "acknowledge", "label": "知道了", "style": "primary"},
-                    {"action_id": "dismiss", "label": "关闭", "style": "secondary"},
-                ],
-            }
-            messages.append({"type": "bubble.show", "bubble": self.active_bubble})
+            messages.extend(self.show_bubble(text))
         elif frame.action == "double_click":
             messages.append({"type": "workbench.navigate", "route": "today"})
         await self.broadcast(*messages)
