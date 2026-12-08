@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { recallPetWindow } from '../config/desktopIpc';
 import { DEFAULT_SAMPLE_PACK } from '../config/samplePack';
-import { useRuntimeStore } from '../store/runtimeStore';
+import { useRuntimeStore, type WorkbenchTab } from '../store/runtimeStore';
 import { runtimeSession } from '../transport/client';
-import type { AvatarState, WorkbenchRoute } from '../types/protocol';
+import type { AvatarState } from '../types/protocol';
+import { AiSettingsPanel } from './AiSettingsPanel';
 import { AvatarCanvas } from './AvatarCanvas';
+import { ChatPanel } from './ChatPanel';
 import { PackSelector } from './PackSelector';
 import { StatusBadge } from './StatusBadge';
 
@@ -19,10 +21,12 @@ const AVATAR_STATES: AvatarState[] = [
   'sleepy',
 ];
 
-const WORKBENCH_TABS: Array<{ route: WorkbenchRoute; label: string }> = [
-  { route: 'today', label: '今日与角色概览' },
-  { route: 'profile', label: '角色包与状态机' },
-  { route: 'health', label: '运行体检与协议日志' },
+const WORKBENCH_TABS: Array<{ tab: WorkbenchTab; label: string }> = [
+  { tab: 'today', label: '今日与角色概览' },
+  { tab: 'chat', label: '伴侣陪聊' },
+  { tab: 'profile', label: '角色包与状态机' },
+  { tab: 'quota', label: 'AI 设置与用量' },
+  { tab: 'health', label: '运行体检与协议日志' },
 ];
 
 export function WorkbenchView() {
@@ -36,14 +40,14 @@ export function WorkbenchView() {
   const connectionId = useRuntimeStore((s) => s.connectionId);
   const snapshot = useRuntimeStore((s) => s.snapshot);
   const activeManifest = useRuntimeStore((s) => s.activeManifest);
-  const activeWorkbenchRoute = useRuntimeStore((s) => s.activeWorkbenchRoute);
+  const activeWorkbenchTab = useRuntimeStore((s) => s.activeWorkbenchTab);
   const lastNavigation = useRuntimeStore((s) => s.lastNavigation);
   const lastPongTs = useRuntimeStore((s) => s.lastPongTs);
   const lastFeedback = useRuntimeStore((s) => s.lastFeedback);
   const shutdownInfo = useRuntimeStore((s) => s.shutdownInfo);
   const errorDetail = useRuntimeStore((s) => s.errorDetail);
   const protocolLog = useRuntimeStore((s) => s.protocolLog);
-  const setWorkbenchRoute = useRuntimeStore((s) => s.setWorkbenchRoute);
+  const setWorkbenchTab = useRuntimeStore((s) => s.setWorkbenchTab);
 
   const [recallNotice, setRecallNotice] = useState<string | null>(null);
 
@@ -51,6 +55,8 @@ export function WorkbenchView() {
   const packId = snapshot?.active_pack_id ?? manifest.id;
   const avatarState = snapshot?.avatar_state ?? manifest.avatar.default_state;
   const stateAsset = manifest.avatar.fsm_states[avatarState] ?? manifest.avatar.fsm_states.idle;
+  const actualProvider = snapshot?.active_provider ?? health?.active_provider ?? '-';
+  const safeMode = snapshot?.safe_mode ?? health?.safe_mode ?? false;
 
   const canRetry =
     phase === 'auth_failed' ||
@@ -58,9 +64,12 @@ export function WorkbenchView() {
     phase === 'disconnected' ||
     phase === 'stopped';
 
-  const currentTab: WorkbenchRoute =
-    activeWorkbenchRoute === 'profile' || activeWorkbenchRoute === 'health'
-      ? activeWorkbenchRoute
+  const currentTab: WorkbenchTab =
+    activeWorkbenchTab === 'chat' ||
+    activeWorkbenchTab === 'profile' ||
+    activeWorkbenchTab === 'quota' ||
+    activeWorkbenchTab === 'health'
+      ? activeWorkbenchTab
       : 'today';
 
   const handleRecallPet = async () => {
@@ -164,21 +173,21 @@ export function WorkbenchView() {
       )}
 
       <nav className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/75 p-2">
-        {WORKBENCH_TABS.map((tab) => {
-          const active = currentTab === tab.route;
+        {WORKBENCH_TABS.map((item) => {
+          const active = currentTab === item.tab;
           return (
             <button
-              key={tab.route}
+              key={item.tab}
               type="button"
-              data-testid={`tab-${tab.route}`}
-              onClick={() => setWorkbenchRoute(tab.route)}
+              data-testid={`tab-${item.tab}`}
+              onClick={() => setWorkbenchTab(item.tab)}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                 active
                   ? 'border border-sky-500/60 bg-sky-500/20 text-sky-200'
                   : 'border border-transparent text-slate-300 hover:border-slate-700 hover:bg-slate-800'
               }`}
             >
-              {tab.label}
+              {item.label}
             </button>
           );
         })}
@@ -201,14 +210,22 @@ export function WorkbenchView() {
                   <span className="font-mono text-sky-300">{avatarState}</span>）
                 </div>
                 <div className="mt-1 text-[11px] text-slate-400">
-                  渲染器：{manifest.avatar.renderer} · 模板引擎：
-                  {snapshot?.active_provider ?? 'l0_template'} · 模式：
-                  {snapshot?.llm_mode ?? health?.llm_mode ?? '-'}
+                  渲染器：{manifest.avatar.renderer} · 当前提供方：{actualProvider} · 模式：
+                  {snapshot?.llm_mode ?? health?.llm_mode ?? '-'} · 安全模式：
+                  {safeMode ? '是' : '否'}
                 </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="today-open-chat-button"
+                onClick={() => setWorkbenchTab('chat')}
+                className="rounded-lg border border-emerald-500/60 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25"
+              >
+                打开陪聊
+              </button>
               <button
                 type="button"
                 disabled={phase !== 'connected'}
@@ -239,11 +256,15 @@ export function WorkbenchView() {
           <PackSelector />
 
           <section className="rounded-xl border border-slate-800/80 bg-slate-900/50 px-4 py-3 text-xs text-slate-400">
-            M1-S1 已接通角色包发现/热切、鉴权 Blob 素材、L0 互动气泡与桌面三窗定位。AI
-            陪聊流式对话将在 M1-S2 接入，本地今日待办与习惯账本打卡将在 M1-S3 落地。
+            M1-S2 已上线伴侣流式陪聊与 AI 设置/日限额面板；本地今日待办与习惯账本打卡将在 M1-S3
+            落地。
           </section>
         </div>
       )}
+
+      {currentTab === 'chat' && <ChatPanel />}
+
+      {currentTab === 'quota' && <AiSettingsPanel />}
 
       {currentTab === 'profile' && (
         <div className="space-y-4">
@@ -319,9 +340,8 @@ export function WorkbenchView() {
                 {snapshot?.runtime_health ?? '-'} · 总闸={snapshot?.kill_switch_mode ?? '-'}
               </div>
               <div className="mt-1 text-[11px] text-slate-400">
-                头像: {snapshot?.avatar_state ?? '-'} · 引擎: {snapshot?.active_provider ?? '-'} ·
-                安全模式: {snapshot?.safe_mode ? '是' : '否'} · 会话:{' '}
-                {connectionId ? connectionId.slice(0, 10) : '-'}
+                头像: {snapshot?.avatar_state ?? '-'} · 引擎: {actualProvider} · 安全模式:{' '}
+                {safeMode ? '是' : '否'} · 会话: {connectionId ? connectionId.slice(0, 10) : '-'}
               </div>
             </div>
           </section>

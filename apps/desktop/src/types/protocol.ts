@@ -11,6 +11,8 @@ export type ProviderKind = 'antigravity' | 'openai_compat' | 'l0_template' | 'mo
 export type WorkbenchRoute = 'today' | 'calendar' | 'proposals' | 'profile' | 'quota' | 'health';
 export type PetInteractAction = 'poke' | 'click' | 'double_click' | 'drag_start' | 'drag_end';
 export type ShutdownReason = 'app_exit' | 'restart' | 'panic';
+export type ChatTurnModeOverride = 'auto' | 'l0' | 'live' | 'fallback';
+export type ChatTurnStatus = 'completed' | 'cancelled' | 'fallback' | 'error';
 
 export interface RuntimeConfig {
   http_base_url: string;
@@ -26,6 +28,10 @@ export interface HealthResponse {
   status: 'ok' | 'shutting_down';
   protocol_version: 'm0-v1';
   llm_mode: LlmMode;
+  active_provider?: ProviderKind;
+  safe_mode?: boolean;
+  kill_switch_mode?: KillSwitchMode;
+  active_pack_id?: string;
 }
 
 export interface BubbleAction {
@@ -207,6 +213,90 @@ export interface SetActivePackResponse {
   active_pack_id: string;
   previous_pack_id: string;
   manifest: CharacterPackManifest;
+}
+
+export interface ChatMessage {
+  id: string;
+  character_id: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  provider: ProviderKind | null;
+  llm_mode: LlmMode | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  created_at: string;
+  updated_hlc: string;
+  device_id: string;
+  deleted_at: string | null;
+}
+
+export interface ChatMessagesResponse {
+  character_id: string;
+  messages: ChatMessage[];
+  has_more: boolean;
+}
+
+export interface ChatTurnCreateRequest {
+  message: string;
+  request_id?: string;
+  mode_override?: ChatTurnModeOverride;
+}
+
+export interface ChatTurnAccepted {
+  turn_id: string;
+  character_id: string;
+  user_message_id: string;
+  assistant_message_id: string;
+  provider: ProviderKind;
+  llm_mode: LlmMode;
+}
+
+export interface ChatTurnCancelResponse {
+  turn_id: string;
+  status: 'cancelled' | 'already_finished';
+}
+
+export interface DailyCapSummary {
+  light: number;
+  planning: number;
+  heavy: number;
+}
+
+export interface DailyUsageSummary {
+  usage_date: string;
+  light_calls: number;
+  planning_calls: number;
+  heavy_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+export interface AiConfigResponse {
+  primary_provider: 'antigravity';
+  llm_mode: LlmMode;
+  fallback_enabled: boolean;
+  openai_compat_base_url: string;
+  openai_compat_model: string;
+  openai_compat_api_key_configured: boolean;
+  agy_timeout_seconds: number;
+  daily_cap: DailyCapSummary;
+  today_usage: DailyUsageSummary;
+}
+
+export interface AiConfigUpdateRequest {
+  fallback_enabled?: boolean;
+  openai_compat_base_url?: string;
+  openai_compat_model?: string;
+  openai_compat_api_key?: string | null;
+  agy_timeout_seconds?: number;
+}
+
+export interface TestFallbackResponse {
+  ok: boolean;
+  latency_ms?: number | null;
+  model?: string | null;
+  error_code?: string | null;
+  message: string;
 }
 
 const LABEL_TO_ROLE: Record<WindowLabel, WindowRole> = {

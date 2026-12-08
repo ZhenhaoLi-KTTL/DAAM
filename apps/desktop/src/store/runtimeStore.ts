@@ -1,15 +1,20 @@
 import { create } from 'zustand';
+import { createInitialChatState, type ChatState } from '../chat/chatState';
 import type { RuntimeSourceMode } from '../config/runtimeConfig';
 import type {
+  AiConfigResponse,
   CharacterPackManifest,
   HealthResponse,
   PackSummary,
   ShutdownReason,
   StateSnapshot,
+  TestFallbackResponse,
   WindowLabel,
   WindowRole,
   WorkbenchRoute,
 } from '../types/protocol';
+
+export type WorkbenchTab = 'chat' | WorkbenchRoute;
 
 export type ConnectionPhase =
   | 'initializing'
@@ -84,8 +89,16 @@ interface RuntimeStoreState {
   switchingPackId: string | null;
   activeManifest: CharacterPackManifest | null;
   activeWorkbenchRoute: WorkbenchRoute;
+  activeWorkbenchTab: WorkbenchTab;
   lastNavigation: NavigationNotice | null;
   bubbleSyncSeq: number;
+  chat: ChatState;
+  aiConfig: AiConfigResponse | null;
+  aiConfigLoading: boolean;
+  aiConfigSaving: boolean;
+  aiConfigError: string | null;
+  fallbackProbeLoading: boolean;
+  fallbackProbeResult: (TestFallbackResponse & { checkedAt: string }) | null;
   resetForConnect: (meta?: {
     sourceMode: RuntimeSourceMode;
     windowLabel: WindowLabel;
@@ -111,7 +124,15 @@ interface RuntimeStoreState {
     route: WorkbenchRoute,
     meta?: { highlightId?: string | null; ts?: string },
   ) => void;
+  setWorkbenchTab: (tab: WorkbenchTab) => void;
   bumpBubbleSyncSeq: () => void;
+  updateChat: (updater: (prev: ChatState) => ChatState) => void;
+  setAiConfigLoading: (loading: boolean) => void;
+  setAiConfigSaving: (saving: boolean) => void;
+  setAiConfig: (config: AiConfigResponse | null) => void;
+  setAiConfigError: (error: string | null) => void;
+  setFallbackProbeLoading: (loading: boolean) => void;
+  setFallbackProbeResult: (result: (TestFallbackResponse & { checkedAt: string }) | null) => void;
 }
 
 let nextLogId = 1;
@@ -138,8 +159,16 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
   switchingPackId: null,
   activeManifest: null,
   activeWorkbenchRoute: 'today',
+  activeWorkbenchTab: 'today',
   lastNavigation: null,
   bubbleSyncSeq: 0,
+  chat: createInitialChatState(),
+  aiConfig: null,
+  aiConfigLoading: false,
+  aiConfigSaving: false,
+  aiConfigError: null,
+  fallbackProbeLoading: false,
+  fallbackProbeResult: null,
 
   resetForConnect: (meta) =>
     set((state) => ({
@@ -155,6 +184,16 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
       errorDetail: null,
       packsError: null,
       switchingPackId: null,
+      aiConfigError: null,
+      chat:
+        state.chat.activeTurnId !== null || state.chat.submitting
+          ? {
+              ...state.chat,
+              activeTurnId: null,
+              submitting: false,
+              needsReconcile: true,
+            }
+          : state.chat,
     })),
 
   setPhase: (phase, errorDetail = null) =>
@@ -240,6 +279,7 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
   setWorkbenchRoute: (activeWorkbenchRoute, meta) =>
     set((state) => ({
       activeWorkbenchRoute,
+      activeWorkbenchTab: activeWorkbenchRoute,
       lastNavigation: meta?.ts
         ? {
             route: activeWorkbenchRoute,
@@ -249,8 +289,31 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
         : state.lastNavigation,
     })),
 
+  setWorkbenchTab: (tab) =>
+    set((state) => ({
+      activeWorkbenchTab: tab,
+      activeWorkbenchRoute: tab === 'chat' ? state.activeWorkbenchRoute : tab,
+    })),
+
   bumpBubbleSyncSeq: () =>
     set((state) => ({
       bubbleSyncSeq: state.bubbleSyncSeq + 1,
     })),
+
+  updateChat: (updater) =>
+    set((state) => ({
+      chat: updater(state.chat),
+    })),
+
+  setAiConfigLoading: (aiConfigLoading) => set({ aiConfigLoading }),
+
+  setAiConfigSaving: (aiConfigSaving) => set({ aiConfigSaving }),
+
+  setAiConfig: (aiConfig) => set({ aiConfig }),
+
+  setAiConfigError: (aiConfigError) => set({ aiConfigError }),
+
+  setFallbackProbeLoading: (fallbackProbeLoading) => set({ fallbackProbeLoading }),
+
+  setFallbackProbeResult: (fallbackProbeResult) => set({ fallbackProbeResult }),
 }));

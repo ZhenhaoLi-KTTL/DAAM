@@ -1,31 +1,104 @@
 import {
+  applyHistoryPage,
+  bindAcceptedTurn,
+  bufferOrApplyChatDelta,
+  bufferOrApplyChatDone,
+  markTurnCancelling,
+  setPackBucketError,
+  setPackBucketLoading,
+} from '../chat/chatState';
+import {
   resolveWindowRuntime,
   RuntimeResolutionError,
   type ResolvedWindowRuntime,
 } from '../config/runtimeConfig';
 import { useRuntimeStore } from '../store/runtimeStore';
 import type {
+  AiConfigResponse,
+  AiConfigUpdateRequest,
+  ChatMessagesResponse,
+  ChatTurnAccepted,
+  ChatTurnCancelResponse,
+  ChatTurnModeOverride,
   ClientMessage,
   HealthResponse,
+  KillSwitchMode,
   PackListResponse,
   PetInteractAction,
+  ProviderKind,
   ServerMessage,
   SetActivePackResponse,
+  TestFallbackResponse,
 } from '../types/protocol';
 
 const TOKEN_HEADER = 'X-DAAM-Token';
+
+function isProviderKind(value: unknown): value is ProviderKind {
+  return (
+    value === 'antigravity' ||
+    value === 'openai_compat' ||
+    value === 'l0_template' ||
+    value === 'mock' ||
+    value === 'replay'
+  );
+}
+
+function isKillSwitchMode(value: unknown): value is KillSwitchMode {
+  return value === 'normal' || value === 'dnd' || value === 'kill';
+}
+
+async function extractErrorDetail(response: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await response.json()) as { detail?: string };
+    if (body && typeof body.detail === 'string' && body.detail.trim()) {
+      return `HTTP ${response.status}: ${body.detail}`;
+    }
+  } catch {
+    // Keep caller fallback when body is not JSON.
+  }
+  return fallback;
+}
+
+function parseAiConfigResponse(parsed: unknown): AiConfigResponse {
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('AI 配置响应不是有效 JSON 对象');
+  }
+  const c = parsed as Partial<AiConfigResponse>;
+  if (
+    c.primary_provider !== 'antigravity' ||
+    (c.llm_mode !== 'mock' && c.llm_mode !== 'replay' && c.llm_mode !== 'live') ||
+    typeof c.fallback_enabled !== 'boolean' ||
+    typeof c.openai_compat_base_url !== 'string' ||
+    typeof c.openai_compat_model !== 'string' ||
+    typeof c.openai_compat_api_key_configured !== 'boolean' ||
+    typeof c.agy_timeout_seconds !== 'number' ||
+    !c.daily_cap ||
+    typeof c.daily_cap !== 'object' ||
+    !c.today_usage ||
+    typeof c.today_usage !== 'object'
+  ) {
+    throw new Error('AI 配置响应缺少必要字段');
+  }
+  return c as AiConfigResponse;
+}
 
 class RuntimeSession {
   private socket: WebSocket | null = null;
   private resolved: ResolvedWindowRuntime | null = null;
   private generation = 0;
   private packsSeq = 0;
+  private chatSelectionSeq = 0;
+  private selectedChatPackId: string | null = null;
+  private loadedChatPackGen: Record<string, number> = {};
+  private submittingTurn = false;
+  private pendingReconnectReconcile = false;
   private requestSeq = 1;
   private shutdownSeen = false;
   private shutdownTimer: number | null = null;
 
   async start(): Promise<void> {
     const gen = ++this.generation;
+    this.loadedChatPackGen = {};
     this.teardownSocket();
     this.shutdownSeen = false;
 
@@ -99,6 +172,8 @@ class RuntimeSession {
 
   dispose(): void {
     this.generation += 1;
+    this.submittingTurn = false;
+    this.pendingReconnectReconcile = false;
     this.teardownSocket();
     this.resolved = null;
   }
@@ -367,6 +442,613 @@ class RuntimeSession {
     return await response.blob();
   }
 
+  selectChatPack(packId: string | null): void {
+    this.chatSelectionSeq += 1;
+    this.selectedChatPackId = packId;
+    if (packId && packId !== 'unavailable' && this.resolved) {
+      const store = useRuntimeStore.getState();
+      const bucket = store.chat.byPack[packId];
+      const alreadyLoaded =
+        Boolean(bucket?.loaded) &&
+        this.loadedChatPackGen[packId] === this.generation &&
+        !store.chat.needsReconcile;
+      if (store.phase === 'connected' && !alreadyLoaded) {
+        void this.fetchChatMessages(packId, { mode: 'replace' });
+      }
+    }
+  }
+
+  async fetchChatMessages(
+    packId: string,
+    options?: {
+      beforeHlc?: string;
+      limit?: number;
+      mode?: 'replace' | 'prepend';
+      forceSelectionCheck?: boolean;
+    },
+  ): Promise<boolean> {
+    const runtime = this.resolved;
+    if (!runtime || !packId || packId === 'unavailable') {
+      return false;
+    }
+
+    const gen = this.generation;
+    const selectionSeq = this.chatSelectionSeq;
+    const mode = options?.mode ?? 'replace';
+    const limit = options?.limit ?? 40;
+    const loadingKind = mode === 'prepend' ? 'older' : 'initial';
+    useRuntimeStore
+      .getState()
+      .updateChat((prev) => setPackBucketLoading(prev, packId, loadingKind, true));
+
+    const queryParts = [`pack_id=${encodeURIComponent(packId)}`, `limit=${limit}`];
+    if (options?.beforeHlc) {
+      queryParts.push(`before_hlc=${encodeURIComponent(options.beforeHlc)}`);
+    }
+    const url = `${runtime.config.http_base_url}/api/v1/chat/messages?${queryParts.join('&')}`;
+
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+        },
+      });
+      if (gen !== this.generation) {
+        return false;
+      }
+      if (!response.ok) {
+        throw new Error(
+          await extractErrorDetail(response, `HTTP ${response.status} 获取聊天记录失败`),
+        );
+      }
+
+      const parsed: unknown = await response.json();
+      if (gen !== this.generation) {
+        return false;
+      }
+      if (
+        options?.forceSelectionCheck !== false &&
+        selectionSeq !== this.chatSelectionSeq &&
+        this.selectedChatPackId !== packId
+      ) {
+        useRuntimeStore
+          .getState()
+          .updateChat((prev) => setPackBucketLoading(prev, packId, loadingKind, false));
+        return false;
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('聊天记录响应不是有效 JSON 对象');
+      }
+      const candidate = parsed as Partial<ChatMessagesResponse>;
+      if (
+        typeof candidate.character_id !== 'string' ||
+        typeof candidate.has_more !== 'boolean' ||
+        !Array.isArray(candidate.messages)
+      ) {
+        throw new Error('聊天记录响应缺少必要字段');
+      }
+
+      useRuntimeStore
+        .getState()
+        .updateChat((prev) =>
+          applyHistoryPage(prev, packId, candidate as ChatMessagesResponse, mode),
+        );
+      this.loadedChatPackGen[candidate.character_id || packId] = gen;
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- GET /api/v1/chat/messages (pack=${candidate.character_id}, count=${candidate.messages.length}, has_more=${candidate.has_more})`,
+        );
+      return true;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return false;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateChat((prev) => setPackBucketError(prev, packId, message));
+      useRuntimeStore.getState().appendLog('http', `<- GET /api/v1/chat/messages 失败: ${message}`);
+      return false;
+    }
+  }
+
+  async submitChatTurn(
+    message: string,
+    modeOverride: ChatTurnModeOverride = 'auto',
+  ): Promise<{ ok: boolean; ambiguous?: boolean; error?: string }> {
+    const store = useRuntimeStore.getState();
+    if (this.submittingTurn || store.chat.submitting || store.chat.activeTurnId) {
+      return { ok: false, error: '当前已有对话正在处理中，请稍候或先停止生成。' };
+    }
+    if (store.chat.needsReconcile) {
+      return { ok: false, error: '连接状态尚未同步，请先点击“同步持久化历史”后再发送。' };
+    }
+    const runtime = this.resolved;
+    if (!runtime || store.phase !== 'connected') {
+      const error = 'WebSocket 尚未完成鉴权连接，暂时无法发送消息。';
+      store.updateChat((prev) => ({ ...prev, submitError: error }));
+      return { ok: false, error };
+    }
+    const activePackId = store.snapshot?.active_pack_id;
+    if (!activePackId || activePackId === 'unavailable' || !store.activeManifest) {
+      const error = '当前没有可用的有效角色包，请先在角色包页面激活有效角色。';
+      store.updateChat((prev) => ({ ...prev, submitError: error }));
+      return { ok: false, error };
+    }
+    if (message.trim().length === 0 || message.length > 4000) {
+      const error = '消息内容需为 1–4000 个字符且不能仅包含空白。';
+      store.updateChat((prev) => ({ ...prev, submitError: error }));
+      return { ok: false, error };
+    }
+
+    const gen = this.generation;
+    const requestId = `turn-${this.requestSeq++}`;
+    this.submittingTurn = true;
+    store.updateChat((prev) => ({
+      ...prev,
+      submitting: true,
+      submitError: null,
+      cancelNotice: null,
+    }));
+    store.appendLog('http', `-> POST /api/v1/chat/turns (len=${message.length}, req=${requestId})`);
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/chat/turns`, {
+        method: 'POST',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          message,
+          request_id: requestId,
+          mode_override: modeOverride,
+        }),
+      });
+      if (gen !== this.generation) {
+        return { ok: false, error: '连接已切换，请同步历史后确认发送结果。' };
+      }
+
+      if (response.status === 409) {
+        const rawDetail = await extractErrorDetail(response, '会话忙或当前无有效角色包');
+        const friendly = rawDetail.includes('No valid character pack')
+          ? '当前没有激活的有效角色包，请先选择可用角色包后再试。'
+          : '桌面会话当前已有正在生成的回复，请等待完成或先点击停止生成。';
+        useRuntimeStore.getState().updateChat((prev) => ({
+          ...prev,
+          submitting: false,
+          submitError: friendly,
+        }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- HTTP 409 /api/v1/chat/turns (${rawDetail})`);
+        return { ok: false, error: friendly };
+      }
+
+      if (
+        response.status === 400 ||
+        response.status === 401 ||
+        response.status === 403 ||
+        response.status === 422
+      ) {
+        const detail = await extractErrorDetail(response, `HTTP ${response.status} 请求被拒绝`);
+        useRuntimeStore.getState().updateChat((prev) => ({
+          ...prev,
+          submitting: false,
+          submitError: detail,
+        }));
+        useRuntimeStore.getState().appendLog('http', `<- ${detail}`);
+        return { ok: false, error: detail };
+      }
+
+      if (!response.ok) {
+        const detail = await extractErrorDetail(response, `HTTP ${response.status} 服务端异常`);
+        useRuntimeStore.getState().updateChat((prev) => ({
+          ...prev,
+          submitting: false,
+          needsReconcile: true,
+          submitError: `${detail}；为避免重复发送，请先同步持久化历史后再重试。`,
+        }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- HTTP ${response.status} /api/v1/chat/turns`);
+        return { ok: false, ambiguous: true, error: detail };
+      }
+
+      const parsed: unknown = await response.json();
+      if (gen !== this.generation) {
+        return { ok: false, ambiguous: true, error: '连接已切换，请同步历史后确认。' };
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('受理响应格式无效');
+      }
+      const accepted = parsed as Partial<ChatTurnAccepted>;
+      if (
+        typeof accepted.turn_id !== 'string' ||
+        typeof accepted.character_id !== 'string' ||
+        typeof accepted.user_message_id !== 'string' ||
+        typeof accepted.assistant_message_id !== 'string' ||
+        !isProviderKind(accepted.provider) ||
+        (accepted.llm_mode !== 'mock' &&
+          accepted.llm_mode !== 'replay' &&
+          accepted.llm_mode !== 'live')
+      ) {
+        throw new Error('受理响应缺少必要字段');
+      }
+
+      const validated = accepted as ChatTurnAccepted;
+      const wasDoneBefore202 = Boolean(
+        useRuntimeStore.getState().chat.bufferedTurns[validated.turn_id]?.done,
+      );
+      useRuntimeStore
+        .getState()
+        .updateChat((prev) => bindAcceptedTurn(prev, validated, message, new Date().toISOString()));
+      useRuntimeStore
+        .getState()
+        .updateSnapshot((prev) => (prev ? { ...prev, active_provider: validated.provider } : prev));
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- HTTP 202 /api/v1/chat/turns (turn=${validated.turn_id.slice(0, 8)}, pack=${validated.character_id}, provider=${validated.provider})`,
+        );
+
+      if (wasDoneBefore202) {
+        void this.reconcileFinishedTurn(validated.character_id);
+      }
+      return { ok: true };
+    } catch (error) {
+      if (gen !== this.generation) {
+        return { ok: false, ambiguous: true, error: '连接已重置' };
+      }
+      const errText = error instanceof Error ? error.message : String(error);
+      const messageText = `提交结果未确认（${errText}）；已保留草稿，请同步持久化历史后确认是否需要手动重发。`;
+      useRuntimeStore.getState().updateChat((prev) => ({
+        ...prev,
+        submitting: false,
+        needsReconcile: true,
+        submitError: messageText,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- POST /api/v1/chat/turns 异常: ${errText}`);
+      return { ok: false, ambiguous: true, error: messageText };
+    } finally {
+      this.submittingTurn = false;
+      if (gen === this.generation && useRuntimeStore.getState().chat.submitting) {
+        useRuntimeStore.getState().updateChat((prev) => ({ ...prev, submitting: false }));
+      }
+    }
+  }
+
+  async cancelChatTurn(turnId: string): Promise<void> {
+    const runtime = this.resolved;
+    if (!runtime || !turnId) {
+      return;
+    }
+    const gen = this.generation;
+    const store = useRuntimeStore.getState();
+    const targetPackId = store.chat.boundTurns[turnId]?.characterId ?? this.selectedChatPackId;
+    store.updateChat((prev) => markTurnCancelling(prev, turnId, true));
+    store.appendLog('http', `-> POST /api/v1/chat/turns/${turnId.slice(0, 8)}/cancel`);
+
+    try {
+      const response = await fetch(
+        `${runtime.config.http_base_url}/api/v1/chat/turns/${encodeURIComponent(turnId)}/cancel`,
+        {
+          method: 'POST',
+          headers: {
+            [TOKEN_HEADER]: runtime.config.auth_token,
+          },
+        },
+      );
+      if (gen !== this.generation) {
+        return;
+      }
+
+      if (response.status === 404) {
+        useRuntimeStore.getState().updateChat((prev) => ({
+          ...markTurnCancelling(prev, turnId, false),
+          activeTurnId: prev.activeTurnId === turnId ? null : prev.activeTurnId,
+          cancelNotice: '未找到该进行中的轮次（404），已重新同步持久化历史。',
+        }));
+        useRuntimeStore.getState().appendLog('http', '<- HTTP 404 /cancel');
+        void this.reconcileChat(targetPackId);
+        return;
+      }
+
+      if (!response.ok) {
+        const detail = await extractErrorDetail(response, `HTTP ${response.status} 停止生成失败`);
+        useRuntimeStore.getState().updateChat((prev) => ({
+          ...markTurnCancelling(prev, turnId, false),
+          cancelNotice: detail,
+        }));
+        useRuntimeStore.getState().appendLog('http', `<- ${detail}`);
+        return;
+      }
+
+      const parsed: unknown = await response.json();
+      if (gen !== this.generation) {
+        return;
+      }
+      const candidate = parsed as Partial<ChatTurnCancelResponse>;
+      if (candidate.status !== 'cancelled' && candidate.status !== 'already_finished') {
+        throw new Error('取消响应格式无效');
+      }
+
+      useRuntimeStore.getState().appendLog('http', `<- HTTP 200 /cancel (${candidate.status})`);
+      if (candidate.status === 'already_finished') {
+        useRuntimeStore.getState().updateChat((prev) => ({
+          ...markTurnCancelling(prev, turnId, false),
+          activeTurnId: prev.activeTurnId === turnId ? null : prev.activeTurnId,
+          cancelNotice: '该轮回复在停止前已结束，已同步最新记录。',
+        }));
+        void this.reconcileChat(targetPackId);
+      } else {
+        useRuntimeStore.getState().updateChat((prev) => ({
+          ...markTurnCancelling(prev, turnId, false),
+          activeTurnId: prev.activeTurnId === turnId ? null : prev.activeTurnId,
+          cancelNotice: '已停止当前生成。',
+        }));
+        if (targetPackId && targetPackId !== 'unavailable') {
+          void this.reconcileFinishedTurn(targetPackId);
+        }
+      }
+    } catch (error) {
+      if (gen !== this.generation) {
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateChat((prev) => ({
+        ...markTurnCancelling(prev, turnId, false),
+        cancelNotice: `停止生成请求失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- /cancel 异常: ${message}`);
+    }
+  }
+
+  async reconcileChat(packId?: string | null): Promise<boolean> {
+    const store = useRuntimeStore.getState();
+    const targetPackId =
+      packId ?? this.selectedChatPackId ?? store.snapshot?.active_pack_id ?? null;
+    const validPack = Boolean(targetPackId && targetPackId !== 'unavailable');
+    const historyOk =
+      validPack && targetPackId
+        ? await this.fetchChatMessages(targetPackId, {
+            mode: 'replace',
+            forceSelectionCheck: false,
+          })
+        : true;
+    await Promise.all([this.fetchAiConfig(), this.refreshHealth()]);
+    if (historyOk) {
+      useRuntimeStore.getState().updateChat((prev) => ({
+        ...prev,
+        needsReconcile: false,
+        submitting: false,
+        submitError: null,
+        activeTurnId: null,
+      }));
+    }
+    return historyOk;
+  }
+
+  private async reconcileFinishedTurn(characterId: string): Promise<void> {
+    const viewingPack =
+      this.selectedChatPackId ?? useRuntimeStore.getState().snapshot?.active_pack_id ?? null;
+    const tasks: Array<Promise<unknown>> = [this.fetchAiConfig(), this.refreshHealth()];
+    if (viewingPack === characterId) {
+      tasks.push(
+        this.fetchChatMessages(characterId, { mode: 'replace', forceSelectionCheck: false }),
+      );
+    }
+    await Promise.all(tasks);
+  }
+
+  async fetchAiConfig(): Promise<AiConfigResponse | null> {
+    const runtime = this.resolved;
+    if (!runtime) {
+      return null;
+    }
+    const gen = this.generation;
+    const store = useRuntimeStore.getState();
+    store.setAiConfigLoading(true);
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/ai/config`, {
+        method: 'GET',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+        },
+      });
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        throw new Error(
+          await extractErrorDetail(response, `HTTP ${response.status} 获取 AI 配置失败`),
+        );
+      }
+      const cfg = parseAiConfigResponse(await response.json());
+      if (gen !== this.generation) {
+        return null;
+      }
+      useRuntimeStore.getState().setAiConfig(cfg);
+      useRuntimeStore.getState().setAiConfigError(null);
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- GET /api/v1/ai/config (mode=${cfg.llm_mode}, light=${cfg.today_usage.light_calls}/${cfg.daily_cap.light})`,
+        );
+      return cfg;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().setAiConfigError(message);
+      useRuntimeStore.getState().appendLog('http', `<- GET /api/v1/ai/config 失败: ${message}`);
+      return null;
+    } finally {
+      if (gen === this.generation) {
+        useRuntimeStore.getState().setAiConfigLoading(false);
+      }
+    }
+  }
+
+  async updateAiConfig(payload: AiConfigUpdateRequest): Promise<{ ok: boolean; error?: string }> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    if (!runtime) {
+      return { ok: false, error: '运行期配置尚未就绪，无法保存设置。' };
+    }
+
+    const gen = this.generation;
+    store.setAiConfigSaving(true);
+    store.setAiConfigError(null);
+
+    const body: Record<string, unknown> = {};
+    if (payload.fallback_enabled !== undefined) {
+      body.fallback_enabled = payload.fallback_enabled;
+    }
+    if (payload.openai_compat_base_url !== undefined) {
+      body.openai_compat_base_url = payload.openai_compat_base_url;
+    }
+    if (payload.openai_compat_model !== undefined) {
+      body.openai_compat_model = payload.openai_compat_model;
+    }
+    if (payload.agy_timeout_seconds !== undefined) {
+      body.agy_timeout_seconds = payload.agy_timeout_seconds;
+    }
+    let keyAction = 'unchanged';
+    if (Object.prototype.hasOwnProperty.call(payload, 'openai_compat_api_key')) {
+      body.openai_compat_api_key = payload.openai_compat_api_key ?? null;
+      keyAction = payload.openai_compat_api_key ? 'updated' : 'deleted';
+    }
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/ai/config`, {
+        method: 'PUT',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      if (gen !== this.generation) {
+        return { ok: false, error: '连接已切换，请重试保存。' };
+      }
+      if (!response.ok) {
+        const raw = await extractErrorDetail(response, `HTTP ${response.status} 保存 AI 配置失败`);
+        const msg = response.status === 503 ? '系统密钥环当前不可用，未能保存或删除密钥。' : raw;
+        useRuntimeStore.getState().setAiConfigError(msg);
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- PUT /api/v1/ai/config 失败: HTTP ${response.status}`);
+        return { ok: false, error: msg };
+      }
+
+      const cfg = parseAiConfigResponse(await response.json());
+      if (gen !== this.generation) {
+        return { ok: false, error: '连接已切换' };
+      }
+      useRuntimeStore.getState().setAiConfig(cfg);
+      useRuntimeStore.getState().setAiConfigError(null);
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- PUT /api/v1/ai/config (fallback=${cfg.fallback_enabled}, timeout=${cfg.agy_timeout_seconds}s, key=${keyAction})`,
+        );
+      return { ok: true };
+    } catch (error) {
+      if (gen !== this.generation) {
+        return { ok: false, error: '连接已重置' };
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().setAiConfigError(message);
+      useRuntimeStore.getState().appendLog('http', `<- PUT /api/v1/ai/config 异常: ${message}`);
+      return { ok: false, error: message };
+    } finally {
+      if (gen === this.generation) {
+        useRuntimeStore.getState().setAiConfigSaving(false);
+      }
+    }
+  }
+
+  async testAiFallback(): Promise<TestFallbackResponse | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    if (!runtime) {
+      store.setAiConfigError('运行期配置尚未就绪，无法测试备用通道。');
+      return null;
+    }
+
+    const gen = this.generation;
+    store.setFallbackProbeLoading(true);
+    store.setAiConfigError(null);
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/ai/test-fallback`, {
+        method: 'POST',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+        },
+      });
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        throw new Error(
+          await extractErrorDetail(response, `HTTP ${response.status} 测试备用通道失败`),
+        );
+      }
+      const parsed: unknown = await response.json();
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('备用通道测试响应格式无效');
+      }
+      const candidate = parsed as Partial<TestFallbackResponse>;
+      if (typeof candidate.ok !== 'boolean' || typeof candidate.message !== 'string') {
+        throw new Error('备用通道测试响应缺少必要字段');
+      }
+      const result: TestFallbackResponse = {
+        ok: candidate.ok,
+        latency_ms: candidate.latency_ms ?? null,
+        model: candidate.model ?? null,
+        error_code: candidate.error_code ?? null,
+        message: candidate.message,
+      };
+      useRuntimeStore.getState().setFallbackProbeResult({
+        ...result,
+        checkedAt: new Date().toISOString(),
+      });
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- POST /api/v1/ai/test-fallback (ok=${result.ok}, code=${result.error_code ?? 'none'}, ms=${result.latency_ms ?? '-'})`,
+        );
+      void this.fetchAiConfig();
+      return result;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().setAiConfigError(message);
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- POST /api/v1/ai/test-fallback 异常: ${message}`);
+      return null;
+    } finally {
+      if (gen === this.generation) {
+        useRuntimeStore.getState().setFallbackProbeLoading(false);
+      }
+    }
+  }
+
   private async fetchHealth(gen: number, runtime: ResolvedWindowRuntime): Promise<boolean> {
     const store = useRuntimeStore.getState();
     const url = `${runtime.config.http_base_url}/health`;
@@ -442,6 +1124,15 @@ class RuntimeSession {
         status: candidate.status,
         protocol_version: candidate.protocol_version,
         llm_mode: candidate.llm_mode,
+        active_provider: isProviderKind(candidate.active_provider)
+          ? candidate.active_provider
+          : undefined,
+        safe_mode: typeof candidate.safe_mode === 'boolean' ? candidate.safe_mode : undefined,
+        kill_switch_mode: isKillSwitchMode(candidate.kill_switch_mode)
+          ? candidate.kill_switch_mode
+          : undefined,
+        active_pack_id:
+          typeof candidate.active_pack_id === 'string' ? candidate.active_pack_id : undefined,
       };
     } catch (error) {
       if (gen !== this.generation) {
@@ -542,6 +1233,14 @@ class RuntimeSession {
         'sys',
         `ws:close code=${event.code}${event.reason ? ` reason=${event.reason}` : ''}`,
       );
+      if (current.chat.activeTurnId !== null || current.chat.submitting) {
+        current.updateChat((prev) => ({
+          ...prev,
+          activeTurnId: null,
+          submitting: false,
+          needsReconcile: true,
+        }));
+      }
 
       if (this.shutdownSeen || event.code === 1001) {
         const previous = current.shutdownInfo;
@@ -594,6 +1293,12 @@ class RuntimeSession {
         socket.send(JSON.stringify(readyFrame));
         store.appendLog('ws-out', `-> window.ready (window=${runtime.windowRole})`);
         void this.fetchPacks();
+        if (runtime.windowRole === 'workbench') {
+          if (store.chat.needsReconcile) {
+            this.pendingReconnectReconcile = true;
+          }
+          void this.fetchAiConfig();
+        }
         break;
       }
       case 'state.snapshot': {
@@ -620,6 +1325,13 @@ class RuntimeSession {
           'ws-in',
           `<- state.snapshot (pack=${message.active_pack_id}, avatar=${message.avatar_state}, llm=${message.llm_mode})`,
         );
+        if (
+          runtime.windowRole === 'workbench' &&
+          (this.pendingReconnectReconcile || useRuntimeStore.getState().chat.needsReconcile)
+        ) {
+          this.pendingReconnectReconcile = false;
+          void this.reconcileChat(this.selectedChatPackId ?? message.active_pack_id);
+        }
         break;
       }
       case 'avatar.state_changed': {
@@ -726,11 +1438,40 @@ class RuntimeSession {
         break;
       }
       case 'chat.delta': {
-        store.appendLog('ws-in', `<- chat.delta (${message.turn_id}#${message.seq})`);
+        const boundBefore = useRuntimeStore.getState().chat.boundTurns[message.turn_id] ?? null;
+        store.updateChat((prev) => bufferOrApplyChatDelta(prev, message));
+        if (
+          boundBefore &&
+          boundBefore.characterId === useRuntimeStore.getState().snapshot?.active_pack_id
+        ) {
+          store.updateSnapshot((prev) =>
+            prev ? { ...prev, active_provider: message.provider } : prev,
+          );
+        }
+        store.appendLog(
+          'ws-in',
+          `<- chat.delta (turn=${message.turn_id.slice(0, 8)}#${message.seq}, provider=${message.provider})`,
+        );
         break;
       }
       case 'chat.done': {
-        store.appendLog('ws-in', `<- chat.done (${message.turn_id}, ${message.status})`);
+        const boundBefore = useRuntimeStore.getState().chat.boundTurns[message.turn_id] ?? null;
+        store.updateChat((prev) => bufferOrApplyChatDone(prev, message));
+        store.updateSnapshot((prev) =>
+          prev ? { ...prev, active_provider: message.provider } : prev,
+        );
+        store.appendLog(
+          'ws-in',
+          `<- chat.done (turn=${message.turn_id.slice(0, 8)}, status=${message.status}, provider=${message.provider}${message.fallback_reason ? `, reason=${message.fallback_reason}` : ''})`,
+        );
+        if (boundBefore) {
+          void this.reconcileFinishedTurn(boundBefore.characterId);
+        } else if (!this.submittingTurn && runtime.windowRole === 'workbench') {
+          void this.fetchAiConfig();
+          if (this.selectedChatPackId && this.selectedChatPackId !== 'unavailable') {
+            void this.fetchChatMessages(this.selectedChatPackId, { mode: 'replace' });
+          }
+        }
         break;
       }
       case 'today.updated': {

@@ -163,4 +163,37 @@ L:\DAAM\apps\desktop\src-tauri\target\debug\daam-desktop.exe
    - `auth_ok` 后拉取 `GET /api/v1/packs`，[`PackSelector.tsx`](src/components/PackSelector.tsx) 仅允许切换 `valid === true` 角色包并展示无效项的 `validation_error`；`POST /api/v1/packs/active` 与 WS `pack.switched` 保持三窗清单、主题色与头像状态机同步。
    - [`usePackAssetUrl.ts`](src/hooks/usePackAssetUrl.ts) 通过 `X-DAAM-Token` 请求 `/api/v1/packs/{pack_id}/assets/{asset_path}` 并转为 `Blob URL`（资源切换或卸载自动 `URL.revokeObjectURL`），[`AvatarCanvas.tsx`](src/components/AvatarCanvas.tsx) 支持 `css_sprite`（CSS `steps()` 分帧）与静图，资源缺失或加载失败自动回退至 `fallback_glyph`。
 3. **待用户交互桌面 (`WinSta0\Default`) 实机确认项**：
-   - 代理运行在受限桌面会话无法直接观测真实混合 DPI 显示器与原生窗口焦点切换；请在执行 `pnpm build` 与 `cargo build --features custom-protocol` 后，于交互桌面运行 `daam-desktop.exe`（使用隔离 `DAAM_BOOTSTRAP_PATH`、`DAAM_DATA_DIR`、`DAAM_KEYRING_BACKEND=memory`、`DAAM_LLM_MODE=replay`），实测：① 混合 DPI 跨屏拖放桌宠后气泡贴靠位置；② `bubble.show` 弹出时不抢占前台编辑框输入焦点；③ 托盘「召回桌宠」与工作台「召回桌宠」居中及可见气泡重定位；④ 三窗切换角色包同步效果。
+   - 代理运行在受限桌面会话无法直接观测真实混合 DPI 显示器与原生窗口焦点切换；请在执行 `pnpm build` 与 `cargo build --features custom-protocol` 后，于交互桌面运行 `daam-desktop.exe`（使用隔离 `DAAM_BOOTSTRAP_PATH`、`DAAM_DATA_DIR`、`DAAM_KEYRING_BACKEND=memory`、`DAAM_LLM_MODE=replay`），实测：① 混合 DPI 跨屏拖放桌宠后气泡贴靠位置；② `bubble.show` 弹出时不抢占前台编辑框输入焦点；③ 托盘「召回桌宠」与工作台「召回桌宠」居中及可见气泡重定位；④ 三窗切换角色包同步效果。（注：用户已于交互桌面实机验证 M1-S1 确认无交互问题。）
+
+## M1-S2 伴侣陪聊与 AI 设置前端（2026-12-08）
+
+基于 `b302374`（M1-S2 后端）与 `3d3d78a`（M1-S1 桌面端），仅改动 `apps/desktop/src/**` 与本说明：
+
+### 1. 界面设计决策
+
+1. **导航路由分离（[`WorkbenchView.tsx`](src/components/WorkbenchView.tsx)、[`runtimeStore.ts`](src/store/runtimeStore.ts)）**：
+   - 冻结的 `workbench.navigate` 枚举不含 `chat`，因此工作台保留 `WorkbenchRoute` 用于协议导航，以本地 UI 标签 `activeWorkbenchTab = 'chat' | WorkbenchRoute` 暴露 **「伴侣陪聊 (`chat`)」** 与今日概览快捷入口「打开陪聊」，并将 **「AI 设置与用量」** 挂在冻结 `quota` 路由。
+2. **陪聊竞态、去重与隔离（[`chatState.ts`](src/chat/chatState.ts)、[`client.ts`](src/transport/client.ts)、[`ChatPanel.tsx`](src/components/ChatPanel.tsx)）**：
+   - **WS 早于 HTTP 202 缓冲**：`chat.delta` / `chat.done` 若先于 `POST /api/v1/chat/turns` 的 `202` 响应到达，先按 `turn_id` 缓存在 `bufferedTurns`，绝不写入任何当前可见角色列表；拿到 `202` 后再按 `accepted.character_id` 与 `accepted.assistant_message_id` 严格绑定。
+   - **乱序/去重与权威收口**：分片按整型 `seq` 去重排序拼接；`chat.done` 以 `full_text` 与 `provider` 为权威值，展示 `completed` / `cancelled` / `fallback` / `error`（含部分文本与中文原因说明），并由真实的 `avatar.state_changed` 驱动头像状态。
+   - **历史分页与重连对齐**：支持 `before_hlc` 上翻加载更早记录，按消息 `id` 去重且抛弃过期的旧角色包历史响应；遇 `409` 或异常失败保留用户输入草稿不自动重发；断线重连或提交结果存疑时先通过持久化历史对齐再解锁发送。
+3. **AI 设置与密钥安全（[`AiSettingsPanel.tsx`](src/components/AiSettingsPanel.tsx)）**：
+   - `GET /api/v1/ai/config` 只读展示 `llm_mode`、`primary_provider`、各档日配额/已用次数、当日 Token 与来自 `/health` / WS 快照的实际提供方及安全模式状态。
+   - 密钥仅用 `openai_compat_api_key_configured` 表示；密码框留空保存时完全省略 `openai_compat_api_key` 字段以保留既有密钥；点击「删除密钥」显式发送 `null`；草稿密钥仅存于组件局部内存并于保存或离开面板时清零，协议日志与浏览器存储均不记录密钥、令牌、提示词或回复文本。
+   - 「测试备用通道」仅在手动点击后请求 `POST /api/v1/ai/test-fallback` 并刷新用量，中文说明 `offline_mode` / `safe_mode` / `kill_switch` / `daily_cap_reached` / `http_401|403|429` 且不自动探测、轮询或重试。
+
+### 2. 验证结果区分（均零真实模型调用）
+
+- **静态门禁与构建**（全部通过，退出码 `0`）：
+  - `pnpm --dir apps/desktop exec tsc --noEmit`
+  - `pnpm --dir apps/desktop run lint`
+  - `pnpm --dir apps/desktop run format:check`
+  - `pnpm --dir apps/desktop run build`（静态扫描 `apps/desktop/dist` 确认零开发令牌/端口/`//localhost` 泄露）
+  - `uv run --locked --offline --no-sync python scripts/check_invariants.py`（扫描 42 个生产源文件，`0 failures`）
+- **确定性夹具单测（Node v24 `--experimental-strip-types --test`）**：
+  - 3 项通过：覆盖早于 HTTP 202 到达的乱序/重复 `chat.delta` 与 `chat.done` 缓冲及绑定、`pack-b` 对 `pack-a` 进行中回合隔离、部分文本与 `http_429` 错误保留、`before_hlc` 合并去重与中文原因翻译。
+- **真实本地后端 + Vite + 无头 Chrome (CDP) 浏览器实测**（隔离 `DAAM_DATA_DIR`、`DAAM_KEYRING_BACKEND=memory`、`DAAM_LLM_MODE=replay`/`mock`）：
+  - 真实 `backend.launcher`：`replay` 流式回复（`Lumen: One step at a time.`）零重复、头像回到 `idle`；停机重启与手动重连对齐；页面刷新后通过 `before_hlc` 分页加载 `46` 条不重复历史（`seeded-msg-000..043` 正序排列）；AI 设置写入伪密钥后仅改超时仍保留密钥、手动离线探测显示 `offline_mode` 且 `light_calls` 保持 `0`、显式「删除密钥」清除配置；核验 `protocol-log` / `localStorage` / `sessionStorage` 零密钥/令牌/提示词/回复泄露。
+  - 真实 FastAPI `create_app` + 延迟合成流夹具（双角色包）：进行中切换角色包不串台，回到原角色包展示完整合并回复；点击「停止生成」触发 `/cancel` 并正确展示已取消状态。
+- **仍待真实交互桌面 (`WinSta0\Default`) 确认项**：
+  - Tauri `daam-desktop.exe` 中 `live` 模式下真实 Antigravity 无头流式调用、OpenAI 兼容真实端点降级、以及 Windows DPAPI 原生系统密钥环读写（`DAAM_KEYRING_BACKEND` 未覆盖为 `memory`）。
