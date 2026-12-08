@@ -9,6 +9,7 @@ import { AvatarCanvas } from './AvatarCanvas';
 import { ChatPanel } from './ChatPanel';
 import { PackSelector } from './PackSelector';
 import { StatusBadge } from './StatusBadge';
+import { TodayPanel } from './TodayPanel';
 
 const AVATAR_STATES: AvatarState[] = [
   'idle',
@@ -22,7 +23,7 @@ const AVATAR_STATES: AvatarState[] = [
 ];
 
 const WORKBENCH_TABS: Array<{ tab: WorkbenchTab; label: string }> = [
-  { tab: 'today', label: '今日与角色概览' },
+  { tab: 'today', label: '今日日程与打卡' },
   { tab: 'chat', label: '伴侣陪聊' },
   { tab: 'profile', label: '角色包与状态机' },
   { tab: 'quota', label: 'AI 设置与用量' },
@@ -250,15 +251,18 @@ export function WorkbenchView() {
               >
                 同步三窗状态
               </button>
+              <button
+                type="button"
+                data-testid="today-open-profile-button"
+                onClick={() => setWorkbenchTab('profile')}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 hover:border-sky-400"
+              >
+                切换角色包
+              </button>
             </div>
           </section>
 
-          <PackSelector />
-
-          <section className="rounded-xl border border-slate-800/80 bg-slate-900/50 px-4 py-3 text-xs text-slate-400">
-            M1-S2 已上线伴侣流式陪聊与 AI 设置/日限额面板；本地今日待办与习惯账本打卡将在 M1-S3
-            落地。
-          </section>
+          <TodayPanel />
         </div>
       )}
 

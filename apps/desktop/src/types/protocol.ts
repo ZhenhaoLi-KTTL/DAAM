@@ -299,6 +299,178 @@ export interface TestFallbackResponse {
   message: string;
 }
 
+export type TodayUpdatedMessage = Extract<ServerMessage, { type: 'today.updated' }>;
+
+export type TaskStatus = 'todo' | 'doing' | 'done' | 'cancelled';
+export type TaskPriority = 1 | 2 | 3 | 4;
+
+export interface Task {
+  id: string;
+  title: string;
+  notes: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  due_date: string | null;
+  estimated_minutes: number | null;
+  created_at: string;
+  completed_at: string | null;
+  updated_hlc: string;
+  device_id: string;
+  deleted_at: string | null;
+}
+
+export interface TaskListResponse {
+  tasks: Task[];
+}
+
+export interface TaskCreateRequest {
+  title: string;
+  notes?: string;
+  priority?: TaskPriority;
+  due_date?: string | null;
+  estimated_minutes?: number | null;
+}
+
+export interface TaskUpdateRequest {
+  title?: string;
+  notes?: string;
+  status?: TaskStatus;
+  priority?: TaskPriority;
+  due_date?: string | null;
+  estimated_minutes?: number | null;
+}
+
+export type TimeBlockStatus = 'planned' | 'active' | 'done' | 'skipped';
+export type TimeBlockCategory = 'work' | 'study' | 'fitness' | 'life';
+
+export interface TimeBlock {
+  id: string;
+  task_id: string | null;
+  title: string;
+  start_at: string;
+  end_at: string;
+  status: TimeBlockStatus;
+  category: TimeBlockCategory;
+  remote_event_id: string | null;
+  last_synced_hash: string | null;
+  updated_hlc: string;
+  device_id: string;
+  deleted_at: string | null;
+}
+
+export interface TimeBlockListResponse {
+  time_blocks: TimeBlock[];
+}
+
+export interface TimeBlockCreateRequest {
+  task_id?: string | null;
+  title: string;
+  start_at: string;
+  end_at: string;
+  category?: TimeBlockCategory;
+}
+
+export interface TimeBlockUpdateRequest {
+  task_id?: string | null;
+  title?: string;
+  start_at?: string;
+  end_at?: string;
+  status?: TimeBlockStatus;
+  category?: TimeBlockCategory;
+}
+
+export type RoutineCategory = 'water' | 'fitness' | 'study' | 'custom';
+
+export interface Routine {
+  id: string;
+  slug: string;
+  title: string;
+  category: RoutineCategory;
+  target_unit: string;
+  daily_target: number;
+  weekly_shields_allowed: number;
+  active: boolean;
+  updated_hlc: string;
+  device_id: string;
+  deleted_at: string | null;
+}
+
+export interface RoutineListResponse {
+  routines: Routine[];
+}
+
+export interface RoutineCreateRequest {
+  slug: string;
+  title: string;
+  category: RoutineCategory;
+  target_unit: string;
+  daily_target?: number;
+  weekly_shields_allowed?: number;
+  active?: boolean;
+}
+
+export interface RoutineUpdateRequest {
+  title?: string;
+  target_unit?: string;
+  daily_target?: number;
+  weekly_shields_allowed?: number;
+  active?: boolean;
+}
+
+export type HabitEntryType = 'check_in' | 'grace_shield' | 'skip';
+
+export interface HabitLedgerEntry {
+  id: string;
+  routine_id: string;
+  entry_date: string;
+  entry_type: HabitEntryType;
+  value: number;
+  note: string;
+  recorded_at: string;
+  updated_hlc: string;
+  device_id: string;
+  deleted_at: string | null;
+}
+
+export interface RoutineTodaySummary {
+  routine: Routine;
+  today_total: number;
+  completed_today: boolean;
+  streak_days: number;
+  weekly_shields_used: number;
+  weekly_shields_remaining: number;
+  entries: HabitLedgerEntry[];
+}
+
+export interface TodayOverviewResponse {
+  date: string;
+  tasks: Task[];
+  time_blocks: TimeBlock[];
+  routines: RoutineTodaySummary[];
+}
+
+export interface HabitCheckInRequest {
+  routine_id: string;
+  entry_date: string;
+  entry_type: HabitEntryType;
+  value?: number;
+  note?: string;
+  client_key?: string | null;
+}
+
+export interface HabitCheckInResponse {
+  entry: HabitLedgerEntry;
+  today_total: number;
+  streak_days: number;
+  weekly_shields_used: number;
+  weekly_shields_remaining: number;
+}
+
+export interface SoftDeleteResponse {
+  id: string;
+  deleted_at: string;
+}
+
 const LABEL_TO_ROLE: Record<WindowLabel, WindowRole> = {
   pet_window: 'pet',
   bubble_window: 'bubble',

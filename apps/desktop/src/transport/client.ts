@@ -13,6 +13,15 @@ import {
   type ResolvedWindowRuntime,
 } from '../config/runtimeConfig';
 import { useRuntimeStore } from '../store/runtimeStore';
+import {
+  clearPendingCheckIn,
+  describeTodayHttpError,
+  HABIT_ENTRY_TYPE_LABELS,
+  markPendingCheckInError,
+  pendingCheckInSlotKey,
+  prepareMultiCheckInAttempt,
+  shouldRefreshTodayOnEvent,
+} from '../today/todayState';
 import type {
   AiConfigResponse,
   AiConfigUpdateRequest,
@@ -21,14 +30,29 @@ import type {
   ChatTurnCancelResponse,
   ChatTurnModeOverride,
   ClientMessage,
+  HabitCheckInRequest,
+  HabitCheckInResponse,
+  HabitEntryType,
   HealthResponse,
   KillSwitchMode,
   PackListResponse,
   PetInteractAction,
   ProviderKind,
+  Routine,
+  RoutineCreateRequest,
+  RoutineListResponse,
+  RoutineUpdateRequest,
   ServerMessage,
   SetActivePackResponse,
+  SoftDeleteResponse,
+  Task,
+  TaskCreateRequest,
+  TaskUpdateRequest,
   TestFallbackResponse,
+  TimeBlock,
+  TimeBlockCreateRequest,
+  TimeBlockUpdateRequest,
+  TodayOverviewResponse,
 } from '../types/protocol';
 
 const TOKEN_HEADER = 'X-DAAM-Token';
@@ -59,6 +83,18 @@ async function extractErrorDetail(response: Response, fallback: string): Promise
   return fallback;
 }
 
+async function readJsonDetail(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as { detail?: string };
+    if (body && typeof body.detail === 'string') {
+      return body.detail.trim();
+    }
+  } catch {
+    // Ignore non-JSON error responses.
+  }
+  return '';
+}
+
 function parseAiConfigResponse(parsed: unknown): AiConfigResponse {
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('AI 配置响应不是有效 JSON 对象');
@@ -87,6 +123,10 @@ class RuntimeSession {
   private resolved: ResolvedWindowRuntime | null = null;
   private generation = 0;
   private packsSeq = 0;
+  private todaySeq = 0;
+  private routinesSeq = 0;
+  private todayRefreshTimer: number | null = null;
+  private pendingRoutineRefresh = false;
   private chatSelectionSeq = 0;
   private selectedChatPackId: string | null = null;
   private loadedChatPackGen: Record<string, number> = {};
@@ -1049,6 +1089,1178 @@ class RuntimeSession {
     }
   }
 
+  async fetchTodayOverview(date?: string | null): Promise<TodayOverviewResponse | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    if (date !== undefined) {
+      store.updateToday((prev) => ({
+        ...prev,
+        explicitDate: date,
+      }));
+    }
+    if (!runtime) {
+      return null;
+    }
+
+    const gen = this.generation;
+    const seq = ++this.todaySeq;
+    const targetDate = date !== undefined ? date : useRuntimeStore.getState().today.explicitDate;
+    useRuntimeStore.getState().updateToday((prev) => ({
+      ...prev,
+      loading: true,
+    }));
+
+    const query = targetDate ? `?date=${encodeURIComponent(targetDate)}` : '';
+    const url = `${runtime.config.http_base_url}/api/v1/today${query}`;
+
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+        },
+      });
+      if (gen !== this.generation || seq !== this.todaySeq) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeTodayHttpError(response.status, await readJsonDetail(response));
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          loading: false,
+          error: message,
+        }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- GET /api/v1/today 失败 (HTTP ${response.status})`);
+        return null;
+      }
+
+      const parsed: unknown = await response.json();
+      if (gen !== this.generation || seq !== this.todaySeq) {
+        return null;
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('今日概览响应不是有效 JSON 对象');
+      }
+      const candidate = parsed as Partial<TodayOverviewResponse>;
+      if (
+        typeof candidate.date !== 'string' ||
+        !Array.isArray(candidate.tasks) ||
+        !Array.isArray(candidate.time_blocks) ||
+        !Array.isArray(candidate.routines)
+      ) {
+        throw new Error('今日概览响应缺少必要字段');
+      }
+      const overview = candidate as TodayOverviewResponse;
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        overview,
+        loading: false,
+        error: null,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- GET /api/v1/today (date=${overview.date}, tasks=${overview.tasks.length}, blocks=${overview.time_blocks.length}, routines=${overview.routines.length})`,
+        );
+      return overview;
+    } catch (error) {
+      if (gen !== this.generation || seq !== this.todaySeq) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        loading: false,
+        error: `获取今日日程失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- GET /api/v1/today 异常: ${message}`);
+      return null;
+    }
+  }
+
+  async fetchRoutines(): Promise<Routine[] | null> {
+    const runtime = this.resolved;
+    if (!runtime) {
+      return null;
+    }
+
+    const gen = this.generation;
+    const seq = ++this.routinesSeq;
+    useRuntimeStore.getState().updateToday((prev) => ({
+      ...prev,
+      routinesLoading: true,
+    }));
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/routines`, {
+        method: 'GET',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+        },
+      });
+      if (gen !== this.generation || seq !== this.routinesSeq) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeTodayHttpError(response.status, await readJsonDetail(response));
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          routinesLoading: false,
+          error: message,
+        }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- GET /api/v1/routines 失败 (HTTP ${response.status})`);
+        return null;
+      }
+
+      const parsed: unknown = await response.json();
+      if (gen !== this.generation || seq !== this.routinesSeq) {
+        return null;
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('例程列表响应不是有效 JSON 对象');
+      }
+      const candidate = parsed as Partial<RoutineListResponse>;
+      if (!Array.isArray(candidate.routines)) {
+        throw new Error('例程列表响应缺少 routines 字段');
+      }
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        allRoutines: candidate.routines as Routine[],
+        routinesLoading: false,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- GET /api/v1/routines (count=${candidate.routines.length})`);
+      return candidate.routines;
+    } catch (error) {
+      if (gen !== this.generation || seq !== this.routinesSeq) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        routinesLoading: false,
+        error: `获取例程列表失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- GET /api/v1/routines 异常: ${message}`);
+      return null;
+    }
+  }
+
+  async createTask(payload: TaskCreateRequest): Promise<Task | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    const mutKey = 'task:create';
+    if (!runtime) {
+      store.updateToday((prev) => ({ ...prev, error: '运行期配置尚未就绪，无法创建任务。' }));
+      return null;
+    }
+    if (store.today.mutatingKeys[mutKey]) {
+      return null;
+    }
+
+    const body: TaskCreateRequest = {
+      title: payload.title,
+      ...(payload.notes !== undefined ? { notes: payload.notes } : {}),
+      ...(payload.priority !== undefined ? { priority: payload.priority } : {}),
+      ...(payload.due_date !== undefined ? { due_date: payload.due_date } : {}),
+      ...(payload.estimated_minutes !== undefined
+        ? { estimated_minutes: payload.estimated_minutes }
+        : {}),
+    };
+
+    const gen = this.generation;
+    this.setTodayMutating(mutKey, true);
+    store.updateToday((prev) => ({ ...prev, error: null, notice: null }));
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/tasks`, {
+        method: 'POST',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeTodayHttpError(response.status, await readJsonDetail(response));
+        useRuntimeStore.getState().updateToday((prev) => ({ ...prev, error: message }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- POST /api/v1/tasks 失败 (HTTP ${response.status})`);
+        return null;
+      }
+      const created = (await response.json()) as Task;
+      if (gen !== this.generation) {
+        return null;
+      }
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- POST /api/v1/tasks (id=${created.id.slice(0, 8)})`);
+      await this.fetchTodayOverview();
+      if (gen === this.generation) {
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          notice: '已添加任务。',
+        }));
+      }
+      return created;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        error: `创建任务失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- POST /api/v1/tasks 异常: ${message}`);
+      return null;
+    } finally {
+      if (gen === this.generation) {
+        this.setTodayMutating(mutKey, false);
+      }
+    }
+  }
+
+  async updateTask(taskId: string, changes: TaskUpdateRequest): Promise<Task | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    const mutKey = `task:${taskId}`;
+    if (!runtime) {
+      store.updateToday((prev) => ({ ...prev, error: '运行期配置尚未就绪，无法更新任务。' }));
+      return null;
+    }
+    if (store.today.mutatingKeys[mutKey]) {
+      return null;
+    }
+
+    const body: TaskUpdateRequest = {
+      ...(changes.title !== undefined ? { title: changes.title } : {}),
+      ...(changes.notes !== undefined ? { notes: changes.notes } : {}),
+      ...(changes.status !== undefined ? { status: changes.status } : {}),
+      ...(changes.priority !== undefined ? { priority: changes.priority } : {}),
+      ...(changes.due_date !== undefined ? { due_date: changes.due_date } : {}),
+      ...(changes.estimated_minutes !== undefined
+        ? { estimated_minutes: changes.estimated_minutes }
+        : {}),
+    };
+
+    const gen = this.generation;
+    this.setTodayMutating(mutKey, true);
+    store.updateToday((prev) => ({ ...prev, error: null }));
+
+    try {
+      const response = await fetch(
+        `${runtime.config.http_base_url}/api/v1/tasks/${encodeURIComponent(taskId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            [TOKEN_HEADER]: runtime.config.auth_token,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeTodayHttpError(response.status, await readJsonDetail(response));
+        useRuntimeStore.getState().updateToday((prev) => ({ ...prev, error: message }));
+        useRuntimeStore
+          .getState()
+          .appendLog(
+            'http',
+            `<- PATCH /api/v1/tasks/${taskId.slice(0, 8)} 失败 (HTTP ${response.status})`,
+          );
+        if (response.status === 404) {
+          void this.fetchTodayOverview();
+        }
+        return null;
+      }
+      const updated = (await response.json()) as Task;
+      if (gen !== this.generation) {
+        return null;
+      }
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- PATCH /api/v1/tasks/${taskId.slice(0, 8)} (status=${updated.status})`,
+        );
+      await this.fetchTodayOverview();
+      if (gen === this.generation) {
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          notice: '已更新任务。',
+        }));
+      }
+      return updated;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        error: `更新任务失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- PATCH /api/v1/tasks 异常: ${message}`);
+      return null;
+    } finally {
+      if (gen === this.generation) {
+        this.setTodayMutating(mutKey, false);
+      }
+    }
+  }
+
+  async deleteTask(taskId: string): Promise<boolean> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    const mutKey = `task:${taskId}`;
+    if (!runtime) {
+      store.updateToday((prev) => ({ ...prev, error: '运行期配置尚未就绪，无法删除任务。' }));
+      return false;
+    }
+    if (store.today.mutatingKeys[mutKey]) {
+      return false;
+    }
+
+    const gen = this.generation;
+    this.setTodayMutating(mutKey, true);
+    store.updateToday((prev) => ({ ...prev, error: null }));
+
+    try {
+      const response = await fetch(
+        `${runtime.config.http_base_url}/api/v1/tasks/${encodeURIComponent(taskId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            [TOKEN_HEADER]: runtime.config.auth_token,
+          },
+        },
+      );
+      if (gen !== this.generation) {
+        return false;
+      }
+      if (!response.ok) {
+        const message = describeTodayHttpError(response.status, await readJsonDetail(response));
+        useRuntimeStore.getState().updateToday((prev) => ({ ...prev, error: message }));
+        useRuntimeStore
+          .getState()
+          .appendLog(
+            'http',
+            `<- DELETE /api/v1/tasks/${taskId.slice(0, 8)} 失败 (HTTP ${response.status})`,
+          );
+        if (response.status === 404) {
+          void this.fetchTodayOverview();
+        }
+        return false;
+      }
+      const marker = (await response.json()) as SoftDeleteResponse;
+      if (gen !== this.generation) {
+        return false;
+      }
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- DELETE /api/v1/tasks/${marker.id.slice(0, 8)}`);
+      await this.fetchTodayOverview();
+      if (gen === this.generation) {
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          notice: '已删除任务。',
+        }));
+      }
+      return true;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return false;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        error: `删除任务失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- DELETE /api/v1/tasks 异常: ${message}`);
+      return false;
+    } finally {
+      if (gen === this.generation) {
+        this.setTodayMutating(mutKey, false);
+      }
+    }
+  }
+
+  async createTimeBlock(payload: TimeBlockCreateRequest): Promise<TimeBlock | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    const mutKey = 'block:create';
+    if (!runtime) {
+      store.updateToday((prev) => ({ ...prev, error: '运行期配置尚未就绪，无法创建时间块。' }));
+      return null;
+    }
+    if (store.today.mutatingKeys[mutKey]) {
+      return null;
+    }
+
+    const body: TimeBlockCreateRequest = {
+      title: payload.title,
+      start_at: payload.start_at,
+      end_at: payload.end_at,
+      ...(payload.task_id !== undefined ? { task_id: payload.task_id } : {}),
+      ...(payload.category !== undefined ? { category: payload.category } : {}),
+    };
+
+    const gen = this.generation;
+    this.setTodayMutating(mutKey, true);
+    store.updateToday((prev) => ({ ...prev, error: null, notice: null }));
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/time-blocks`, {
+        method: 'POST',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeTodayHttpError(response.status, await readJsonDetail(response));
+        useRuntimeStore.getState().updateToday((prev) => ({ ...prev, error: message }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- POST /api/v1/time-blocks 失败 (HTTP ${response.status})`);
+        return null;
+      }
+      const created = (await response.json()) as TimeBlock;
+      if (gen !== this.generation) {
+        return null;
+      }
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- POST /api/v1/time-blocks (id=${created.id.slice(0, 8)})`);
+      await this.fetchTodayOverview();
+      if (gen === this.generation) {
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          notice: '已添加时间块。',
+        }));
+      }
+      return created;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        error: `创建时间块失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- POST /api/v1/time-blocks 异常: ${message}`);
+      return null;
+    } finally {
+      if (gen === this.generation) {
+        this.setTodayMutating(mutKey, false);
+      }
+    }
+  }
+
+  async updateTimeBlock(
+    blockId: string,
+    changes: TimeBlockUpdateRequest,
+  ): Promise<TimeBlock | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    const mutKey = `block:${blockId}`;
+    if (!runtime) {
+      store.updateToday((prev) => ({ ...prev, error: '运行期配置尚未就绪，无法更新时间块。' }));
+      return null;
+    }
+    if (store.today.mutatingKeys[mutKey]) {
+      return null;
+    }
+
+    const body: TimeBlockUpdateRequest = {
+      ...(changes.task_id !== undefined ? { task_id: changes.task_id } : {}),
+      ...(changes.title !== undefined ? { title: changes.title } : {}),
+      ...(changes.start_at !== undefined ? { start_at: changes.start_at } : {}),
+      ...(changes.end_at !== undefined ? { end_at: changes.end_at } : {}),
+      ...(changes.status !== undefined ? { status: changes.status } : {}),
+      ...(changes.category !== undefined ? { category: changes.category } : {}),
+    };
+
+    const gen = this.generation;
+    this.setTodayMutating(mutKey, true);
+    store.updateToday((prev) => ({ ...prev, error: null }));
+
+    try {
+      const response = await fetch(
+        `${runtime.config.http_base_url}/api/v1/time-blocks/${encodeURIComponent(blockId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            [TOKEN_HEADER]: runtime.config.auth_token,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeTodayHttpError(response.status, await readJsonDetail(response));
+        useRuntimeStore.getState().updateToday((prev) => ({ ...prev, error: message }));
+        useRuntimeStore
+          .getState()
+          .appendLog(
+            'http',
+            `<- PATCH /api/v1/time-blocks/${blockId.slice(0, 8)} 失败 (HTTP ${response.status})`,
+          );
+        if (response.status === 404) {
+          void this.fetchTodayOverview();
+        }
+        return null;
+      }
+      const updated = (await response.json()) as TimeBlock;
+      if (gen !== this.generation) {
+        return null;
+      }
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- PATCH /api/v1/time-blocks/${blockId.slice(0, 8)} (status=${updated.status})`,
+        );
+      await this.fetchTodayOverview();
+      if (gen === this.generation) {
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          notice: '已更新时间块。',
+        }));
+      }
+      return updated;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        error: `更新时间块失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- PATCH /api/v1/time-blocks 异常: ${message}`);
+      return null;
+    } finally {
+      if (gen === this.generation) {
+        this.setTodayMutating(mutKey, false);
+      }
+    }
+  }
+
+  async deleteTimeBlock(blockId: string): Promise<boolean> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    const mutKey = `block:${blockId}`;
+    if (!runtime) {
+      store.updateToday((prev) => ({ ...prev, error: '运行期配置尚未就绪，无法删除时间块。' }));
+      return false;
+    }
+    if (store.today.mutatingKeys[mutKey]) {
+      return false;
+    }
+
+    const gen = this.generation;
+    this.setTodayMutating(mutKey, true);
+    store.updateToday((prev) => ({ ...prev, error: null }));
+
+    try {
+      const response = await fetch(
+        `${runtime.config.http_base_url}/api/v1/time-blocks/${encodeURIComponent(blockId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            [TOKEN_HEADER]: runtime.config.auth_token,
+          },
+        },
+      );
+      if (gen !== this.generation) {
+        return false;
+      }
+      if (!response.ok) {
+        const message = describeTodayHttpError(response.status, await readJsonDetail(response));
+        useRuntimeStore.getState().updateToday((prev) => ({ ...prev, error: message }));
+        useRuntimeStore
+          .getState()
+          .appendLog(
+            'http',
+            `<- DELETE /api/v1/time-blocks/${blockId.slice(0, 8)} 失败 (HTTP ${response.status})`,
+          );
+        if (response.status === 404) {
+          void this.fetchTodayOverview();
+        }
+        return false;
+      }
+      const marker = (await response.json()) as SoftDeleteResponse;
+      if (gen !== this.generation) {
+        return false;
+      }
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- DELETE /api/v1/time-blocks/${marker.id.slice(0, 8)}`);
+      await this.fetchTodayOverview();
+      if (gen === this.generation) {
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          notice: '已删除时间块。',
+        }));
+      }
+      return true;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return false;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        error: `删除时间块失败：${message}`,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- DELETE /api/v1/time-blocks 异常: ${message}`);
+      return false;
+    } finally {
+      if (gen === this.generation) {
+        this.setTodayMutating(mutKey, false);
+      }
+    }
+  }
+
+  async createRoutine(payload: RoutineCreateRequest): Promise<Routine | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    const mutKey = 'routine:create';
+    if (!runtime) {
+      store.updateToday((prev) => ({ ...prev, error: '运行期配置尚未就绪，无法创建例程。' }));
+      return null;
+    }
+    if (store.today.mutatingKeys[mutKey]) {
+      return null;
+    }
+
+    const body: RoutineCreateRequest = {
+      slug: payload.slug,
+      title: payload.title,
+      category: payload.category,
+      target_unit: payload.target_unit,
+      ...(payload.daily_target !== undefined ? { daily_target: payload.daily_target } : {}),
+      ...(payload.weekly_shields_allowed !== undefined
+        ? { weekly_shields_allowed: payload.weekly_shields_allowed }
+        : {}),
+      ...(payload.active !== undefined ? { active: payload.active } : {}),
+    };
+
+    const gen = this.generation;
+    this.setTodayMutating(mutKey, true);
+    store.updateToday((prev) => ({ ...prev, error: null, notice: null }));
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/routines`, {
+        method: 'POST',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeTodayHttpError(response.status, await readJsonDetail(response));
+        useRuntimeStore.getState().updateToday((prev) => ({ ...prev, error: message }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- POST /api/v1/routines 失败 (HTTP ${response.status})`);
+        return null;
+      }
+      const created = (await response.json()) as Routine;
+      if (gen !== this.generation) {
+        return null;
+      }
+      useRuntimeStore.getState().appendLog('http', `<- POST /api/v1/routines (${created.slug})`);
+      await Promise.all([this.fetchTodayOverview(), this.fetchRoutines()]);
+      if (gen === this.generation) {
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          notice: `已创建习惯例程「${created.title}」。`,
+        }));
+      }
+      return created;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        error: `创建例程失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- POST /api/v1/routines 异常: ${message}`);
+      return null;
+    } finally {
+      if (gen === this.generation) {
+        this.setTodayMutating(mutKey, false);
+      }
+    }
+  }
+
+  async updateRoutine(routineId: string, changes: RoutineUpdateRequest): Promise<Routine | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    const mutKey = `routine:${routineId}`;
+    if (!runtime) {
+      store.updateToday((prev) => ({ ...prev, error: '运行期配置尚未就绪，无法更新例程。' }));
+      return null;
+    }
+    if (store.today.mutatingKeys[mutKey]) {
+      return null;
+    }
+
+    const body: RoutineUpdateRequest = {
+      ...(changes.title !== undefined ? { title: changes.title } : {}),
+      ...(changes.target_unit !== undefined ? { target_unit: changes.target_unit } : {}),
+      ...(changes.daily_target !== undefined ? { daily_target: changes.daily_target } : {}),
+      ...(changes.weekly_shields_allowed !== undefined
+        ? { weekly_shields_allowed: changes.weekly_shields_allowed }
+        : {}),
+      ...(changes.active !== undefined ? { active: changes.active } : {}),
+    };
+
+    const gen = this.generation;
+    this.setTodayMutating(mutKey, true);
+    store.updateToday((prev) => ({ ...prev, error: null }));
+
+    try {
+      const response = await fetch(
+        `${runtime.config.http_base_url}/api/v1/routines/${encodeURIComponent(routineId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            [TOKEN_HEADER]: runtime.config.auth_token,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeTodayHttpError(response.status, await readJsonDetail(response));
+        useRuntimeStore.getState().updateToday((prev) => ({ ...prev, error: message }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- PATCH /api/v1/routines 失败 (HTTP ${response.status})`);
+        if (response.status === 404) {
+          void Promise.all([this.fetchTodayOverview(), this.fetchRoutines()]);
+        }
+        return null;
+      }
+      const updated = (await response.json()) as Routine;
+      if (gen !== this.generation) {
+        return null;
+      }
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- PATCH /api/v1/routines (${updated.slug}, active=${updated.active})`);
+      await Promise.all([this.fetchTodayOverview(), this.fetchRoutines()]);
+      if (gen === this.generation) {
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          notice: `已更新例程「${updated.title}」。`,
+        }));
+      }
+      return updated;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        error: `更新例程失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- PATCH /api/v1/routines 异常: ${message}`);
+      return null;
+    } finally {
+      if (gen === this.generation) {
+        this.setTodayMutating(mutKey, false);
+      }
+    }
+  }
+
+  async deleteRoutine(routineId: string): Promise<boolean> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    const mutKey = `routine:${routineId}`;
+    if (!runtime) {
+      store.updateToday((prev) => ({ ...prev, error: '运行期配置尚未就绪，无法删除例程。' }));
+      return false;
+    }
+    if (store.today.mutatingKeys[mutKey]) {
+      return false;
+    }
+
+    const gen = this.generation;
+    this.setTodayMutating(mutKey, true);
+    store.updateToday((prev) => ({ ...prev, error: null }));
+
+    try {
+      const response = await fetch(
+        `${runtime.config.http_base_url}/api/v1/routines/${encodeURIComponent(routineId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            [TOKEN_HEADER]: runtime.config.auth_token,
+          },
+        },
+      );
+      if (gen !== this.generation) {
+        return false;
+      }
+      if (!response.ok) {
+        const message = describeTodayHttpError(response.status, await readJsonDetail(response));
+        useRuntimeStore.getState().updateToday((prev) => ({ ...prev, error: message }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- DELETE /api/v1/routines 失败 (HTTP ${response.status})`);
+        if (response.status === 404) {
+          void Promise.all([this.fetchTodayOverview(), this.fetchRoutines()]);
+        }
+        return false;
+      }
+      await response.json();
+      if (gen !== this.generation) {
+        return false;
+      }
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- DELETE /api/v1/routines (${routineId.slice(0, 12)})`);
+      await Promise.all([this.fetchTodayOverview(), this.fetchRoutines()]);
+      if (gen === this.generation) {
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          notice: '已删除例程。',
+        }));
+      }
+      return true;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return false;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        error: `删除例程失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- DELETE /api/v1/routines 异常: ${message}`);
+      return false;
+    } finally {
+      if (gen === this.generation) {
+        this.setTodayMutating(mutKey, false);
+      }
+    }
+  }
+
+  async submitHabitCheckIn(options: {
+    routine: Routine;
+    entryDate: string;
+    entryType: HabitEntryType;
+    value?: number;
+    note?: string;
+    retryPending?: boolean;
+  }): Promise<HabitCheckInResponse | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    const { routine, entryDate, entryType } = options;
+    const mutKey = `habit:${pendingCheckInSlotKey(routine.id, entryDate)}`;
+    if (!runtime) {
+      store.updateToday((prev) => ({ ...prev, error: '运行期配置尚未就绪，无法提交打卡。' }));
+      return null;
+    }
+    if (store.today.mutatingKeys[mutKey]) {
+      return null;
+    }
+
+    const rawValue = options.value ?? 1;
+    const rawNote = options.note ?? '';
+    const isMultiCount = entryType === 'check_in' && routine.daily_target > 1;
+    let payload: HabitCheckInRequest;
+
+    if (isMultiCount) {
+      const prepared = prepareMultiCheckInAttempt(
+        store.today.pendingCheckIns,
+        routine.id,
+        entryDate,
+        rawValue,
+        rawNote,
+        undefined,
+        Boolean(options.retryPending),
+      );
+      store.updateToday((prev) => ({
+        ...prev,
+        error: null,
+        pendingCheckIns: prepared.nextPending,
+      }));
+      payload = {
+        routine_id: routine.id,
+        entry_date: entryDate,
+        entry_type: entryType,
+        value: prepared.attempt.value,
+        note: prepared.attempt.note,
+        client_key: prepared.attempt.clientKey,
+      };
+    } else {
+      store.updateToday((prev) => ({ ...prev, error: null }));
+      payload = {
+        routine_id: routine.id,
+        entry_date: entryDate,
+        entry_type: entryType,
+        value: rawValue,
+        note: rawNote,
+      };
+    }
+
+    const gen = this.generation;
+    this.setTodayMutating(mutKey, true);
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/habits/check-in`, {
+        method: 'POST',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+      if (gen !== this.generation) {
+        if (isMultiCount) {
+          useRuntimeStore.getState().updateToday((prev) => ({
+            ...prev,
+            pendingCheckIns: markPendingCheckInError(
+              prev.pendingCheckIns,
+              routine.id,
+              entryDate,
+              '连接已重置，可保留原次标识继续重试打卡。',
+            ),
+          }));
+        }
+        return null;
+      }
+
+      if (!response.ok) {
+        const friendly = describeTodayHttpError(response.status, await readJsonDetail(response));
+        const shouldClearPending =
+          response.status === 404 ||
+          response.status === 422 ||
+          response.status === 401 ||
+          response.status === 403;
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          error: friendly,
+          pendingCheckIns: isMultiCount
+            ? shouldClearPending
+              ? clearPendingCheckIn(prev.pendingCheckIns, routine.id, entryDate)
+              : markPendingCheckInError(prev.pendingCheckIns, routine.id, entryDate, friendly)
+            : prev.pendingCheckIns,
+        }));
+        useRuntimeStore
+          .getState()
+          .appendLog(
+            'http',
+            `<- POST /api/v1/habits/check-in 失败 (HTTP ${response.status}, type=${entryType})`,
+          );
+        if (response.status === 404 || response.status === 409) {
+          void this.fetchTodayOverview();
+        }
+        return null;
+      }
+
+      const result = (await response.json()) as HabitCheckInResponse;
+      if (gen !== this.generation) {
+        return null;
+      }
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        pendingCheckIns: isMultiCount
+          ? clearPendingCheckIn(prev.pendingCheckIns, routine.id, entryDate)
+          : prev.pendingCheckIns,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- POST /api/v1/habits/check-in (${routine.slug}, type=${entryType}, total=${result.today_total})`,
+        );
+      await this.fetchTodayOverview();
+      if (gen === this.generation) {
+        const typeLabel = HABIT_ENTRY_TYPE_LABELS[entryType];
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          notice: `已记录「${routine.title}」${typeLabel}（当日累计 ${result.today_total}/${routine.daily_target} ${routine.target_unit}，连续 ${result.streak_days} 天）。`,
+        }));
+      }
+      return result;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const friendly = `提交打卡失败：${message}`;
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        error: friendly,
+        pendingCheckIns: isMultiCount
+          ? markPendingCheckInError(prev.pendingCheckIns, routine.id, entryDate, friendly)
+          : prev.pendingCheckIns,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- POST /api/v1/habits/check-in 异常: ${message}`);
+      return null;
+    } finally {
+      if (gen === this.generation) {
+        this.setTodayMutating(mutKey, false);
+      }
+    }
+  }
+
+  clearPendingHabitCheckIn(routineId: string, entryDate: string): void {
+    useRuntimeStore.getState().updateToday((prev) => ({
+      ...prev,
+      pendingCheckIns: clearPendingCheckIn(prev.pendingCheckIns, routineId, entryDate),
+    }));
+  }
+
+  async undoHabitEntry(entryId: string): Promise<boolean> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    const mutKey = `entry:${entryId}`;
+    if (!runtime) {
+      store.updateToday((prev) => ({ ...prev, error: '运行期配置尚未就绪，无法撤销记录。' }));
+      return false;
+    }
+    if (store.today.mutatingKeys[mutKey]) {
+      return false;
+    }
+
+    const gen = this.generation;
+    this.setTodayMutating(mutKey, true);
+    store.updateToday((prev) => ({ ...prev, error: null }));
+
+    try {
+      const response = await fetch(
+        `${runtime.config.http_base_url}/api/v1/habits/entries/${encodeURIComponent(entryId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            [TOKEN_HEADER]: runtime.config.auth_token,
+          },
+        },
+      );
+      if (gen !== this.generation) {
+        return false;
+      }
+      if (!response.ok) {
+        const message = describeTodayHttpError(response.status, await readJsonDetail(response));
+        useRuntimeStore.getState().updateToday((prev) => ({ ...prev, error: message }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- DELETE /api/v1/habits/entries 失败 (HTTP ${response.status})`);
+        if (response.status === 404) {
+          void this.fetchTodayOverview();
+        }
+        return false;
+      }
+      await response.json();
+      if (gen !== this.generation) {
+        return false;
+      }
+      useRuntimeStore.getState().appendLog('http', '<- DELETE /api/v1/habits/entries');
+      await this.fetchTodayOverview();
+      if (gen === this.generation) {
+        useRuntimeStore.getState().updateToday((prev) => ({
+          ...prev,
+          notice: '已撤销该条打卡记录。',
+        }));
+      }
+      return true;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return false;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateToday((prev) => ({
+        ...prev,
+        error: `撤销记录失败：${message}`,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- DELETE /api/v1/habits/entries 异常: ${message}`);
+      return false;
+    } finally {
+      if (gen === this.generation) {
+        this.setTodayMutating(mutKey, false);
+      }
+    }
+  }
+
+  private setTodayMutating(key: string, busy: boolean): void {
+    useRuntimeStore.getState().updateToday((prev) => {
+      const next = { ...prev.mutatingKeys };
+      if (busy) {
+        next[key] = true;
+      } else {
+        delete next[key];
+      }
+      return {
+        ...prev,
+        mutatingKeys: next,
+      };
+    });
+  }
+
+  private scheduleTodayRefresh(includeRoutines: boolean): void {
+    if (includeRoutines) {
+      this.pendingRoutineRefresh = true;
+    }
+    if (this.todayRefreshTimer !== null) {
+      return;
+    }
+    const gen = this.generation;
+    this.todayRefreshTimer = window.setTimeout(() => {
+      this.todayRefreshTimer = null;
+      const refreshRoutines = this.pendingRoutineRefresh;
+      this.pendingRoutineRefresh = false;
+      if (gen !== this.generation || !this.resolved) {
+        return;
+      }
+      void this.fetchTodayOverview();
+      if (refreshRoutines) {
+        void this.fetchRoutines();
+      }
+    }, 40);
+  }
+
   private async fetchHealth(gen: number, runtime: ResolvedWindowRuntime): Promise<boolean> {
     const store = useRuntimeStore.getState();
     const url = `${runtime.config.http_base_url}/health`;
@@ -1298,6 +2510,8 @@ class RuntimeSession {
             this.pendingReconnectReconcile = true;
           }
           void this.fetchAiConfig();
+          void this.fetchTodayOverview();
+          void this.fetchRoutines();
         }
         break;
       }
@@ -1476,6 +2690,13 @@ class RuntimeSession {
       }
       case 'today.updated': {
         store.appendLog('ws-in', `<- today.updated (${message.entity}:${message.action})`);
+        if (runtime.windowRole === 'workbench') {
+          const currentToday = useRuntimeStore.getState().today;
+          const effectiveDate = currentToday.explicitDate ?? currentToday.overview?.date ?? null;
+          if (shouldRefreshTodayOnEvent(message, effectiveDate)) {
+            this.scheduleTodayRefresh(message.entity === 'routine');
+          }
+        }
         break;
       }
     }
@@ -1500,6 +2721,11 @@ class RuntimeSession {
       window.clearTimeout(this.shutdownTimer);
       this.shutdownTimer = null;
     }
+    if (this.todayRefreshTimer !== null) {
+      window.clearTimeout(this.todayRefreshTimer);
+      this.todayRefreshTimer = null;
+    }
+    this.pendingRoutineRefresh = false;
     if (this.socket) {
       const sock = this.socket;
       this.socket = null;

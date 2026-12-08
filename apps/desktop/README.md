@@ -197,3 +197,43 @@ L:\DAAM\apps\desktop\src-tauri\target\debug\daam-desktop.exe
   - 真实 FastAPI `create_app` + 延迟合成流夹具（双角色包）：进行中切换角色包不串台，回到原角色包展示完整合并回复；点击「停止生成」触发 `/cancel` 并正确展示已取消状态。
 - **仍待真实交互桌面 (`WinSta0\Default`) 确认项**：
   - Tauri `daam-desktop.exe` 中 `live` 模式下真实 Antigravity 无头流式调用、OpenAI 兼容真实端点降级、以及 Windows DPAPI 原生系统密钥环读写（`DAAM_KEYRING_BACKEND` 未覆盖为 `memory`）。
+
+## M1-S3 今日日程与习惯打卡前端（2026-12-08）
+
+基于 `261b2bd`（M1-S3 后端）与 `35246cf`（M1-S2 前端），仅改动 `apps/desktop/src/**` 与本说明（未触碰后端、Rust 薄壳、冻结契约、示例角色包或用户手头规划文档草稿）：
+
+### 1. 界面设计与协议对接
+
+1. **今日视图与时间块精度（[`TodayPanel.tsx`](src/components/TodayPanel.tsx)、[`todayState.ts`](src/today/todayState.ts)）**：
+   - 工作台「今日日程与打卡 (`today`)」标签改为加载并维护 `GET /api/v1/today`（默认不带 `date` 以遵循后端本机日历日；切换前一天 / 指定日期 / 后一天传入 `?date=YYYY-MM-DD`），保留顶部角色概览与快捷动作，并将角色包选择器保留在「角色包与状态机 (`profile`)」标签中。
+   - **任务清单**：支持创建任务（标题、P1–P4 优先级、选定日期或无截止日、预计分钟数、备注）、勾选完成切换、状态流转（`todo` / `doing` / `done` / `cancelled`）、行内编辑、软删除及前端「隐藏已完成」筛选；用户任务标题与备注绝不写入协议日志或浏览器存储。
+   - **时间块**：本地 `HH:MM`（支持勾选至次日 `00:00` 即 `24:00` 排他结束时刻）通过 `localDateTimeToUtcIso` 转为 UTC ISO-8601 发送，提交前在前端校验 `end_at > start_at`；支持关联任务下拉选择、状态更新、行内编辑与软删除。
+2. **习惯打卡、确定性重放键与例程管理（[`HabitCardsSection.tsx`](src/components/HabitCardsSection.tsx)、[`client.ts`](src/transport/client.ts)）**：
+   - 严格对齐冻结字段 `RoutineTodaySummary.entries`，展示当日累计进度、连续天数、ISO 周（周一至周日）请假盾剩余/已用计数及当日记录明细与单条撤销（`DELETE /api/v1/habits/entries/{id}`）。
+   - 多次打卡例程（`daily_target > 1`，如默认 `8` 杯喝水）每次发送均生成非纯数字 `ck_...` `client_key` 并暂存于 `today.pendingCheckIns`；若遇到网络中断、`5xx` 或 `409` 等暂态失败，保留原 `client_key` 展示「重试本次打卡」，重试时原样发送同一 `client_key` 确保后端幂等结算不重复累加；若点击「放弃」或收到 `404`/`422` 不可重试错误则清理该暂存槽位。
+   - 收起/展开「管理例程」抽屉对接 `GET/POST/PATCH/DELETE /api/v1/routines`，支持启停切换、目标与每周请假盾数编辑及自定义例程创建。
+3. **WS `today.updated` 实时同步（[`client.ts`](src/transport/client.ts)、[`runtimeStore.ts`](src/store/runtimeStore.ts)）**：
+   - `auth_ok` 后并行拉取 `GET /api/v1/today` 与 `GET /api/v1/routines`；收到 `today.updated` 时通过 `shouldRefreshTodayOnEvent` 判定命中条件（`date === null`、任意 `habit_ledger` / `routine` 变更或命中当前浏览日期），经 `40ms` 去抖合并后自动刷新工作台视图（遇 `entity === 'routine'` 同步刷新例程管理列表）。
+
+### 2. 验证结果区分（均零真实模型调用）
+
+- **确定性纯函数单测（Node v24 `--experimental-strip-types --test`）**：
+  - 6 项全部通过（含本次新增 `todayState.ts` 3 项 + 原 `chatState.ts` 3 项）：覆盖本机日历加减、跨午夜与 `24:00` 排他时间块 UTC 转换、非纯数字 `client_key` 生成与重试完全复用、成功清理后重新生成、`today.updated` 刷新过滤规则及 `409`/`422`/`404` 中文错误映射。
+- **真实本地后端 + Vite + 无头 Chrome (CDP) 端到端实测**（`DAAM_DEV_MODE=1`、`DAAM_LLM_MODE=replay`、`DAAM_KEYRING_BACKEND=memory`、隔离 `DAAM_DATA_DIR`）：
+  - **S1**：加载默认 3 项例程（`喝水 0/8 杯`、`健身 0/1 次`、`学习 0/1 次`）。
+  - **S2**：任务创建、完成切换与计数刷新、「隐藏已完成」筛选、行内编辑及软删除。
+  - **S3**：时间块非法起止范围前端拦截、关联任务创建（`09:30–11:00`）、状态流转、`24:00` 夜间块（`22:00–24:00`）创建及软删除。
+  - **S4**：`喝水 +1 杯` 打卡在真实配套 `pet` WS 连接上观测到 `today.updated`、`avatar.state_changed(happy)` 与 `bubble.show` 且 `ai/config` 中 `light_calls === 0`；在拦截模拟「服务端落盘后回包掉线」后点击「重试本次打卡」，实测抓包确认两次 `POST /api/v1/habits/check-in` 携带完全一致的非纯数字 `client_key`，后端幂等结算为 `2/8 杯`（零重复计数），随后全部撤销回 `0/8 杯`。
+  - **S5**：单次习惯（`健身`）打卡、撤销、`使用请假盾`（剩余 `0/1`、连续 `1` 天），切至同 ISO 周邻日确认盾额度保持 `剩余 0/1` 且按钮显示「本周盾已用完」。
+  - **S6**：例程管理新建自定义例程（`sleep-early`）、停用后从今日卡片消失、启用恢复及软删除。
+  - **S7**：从外部客户端通过 HTTP 创建并软删除任务，不刷新页面即通过 WS `today.updated` 自动同步工作台列表。
+  - **S8**：核验 `protocol-log`、`localStorage` 与 `sessionStorage` 均未泄露令牌、任务标题或隐私备注。
+- **静态门禁、生产包与 Rust 嵌入构建**（全部通过，退出码 `0`）：
+  - `pnpm --dir apps/desktop exec tsc --noEmit`
+  - `pnpm --dir apps/desktop run lint`
+  - `pnpm --dir apps/desktop run format:check`
+  - `pnpm --dir apps/desktop run build`（Vite 46 模块，静态扫描 `apps/desktop/dist` 确认零 `//localhost`、`DAAM_AUTH_TOKEN`、`__DAAM_DEV_CONFIG__`、`chrome-dev`、`18765`）
+  - `uv run --locked --offline --no-sync python scripts/check_invariants.py`（扫描 49 个生产源文件，`0 failures`：`backend` 19、`apps/desktop/src` 23、`apps/desktop/src-tauri` 7）
+  - `cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline --features custom-protocol`（将最新 `apps/desktop/dist/` 嵌入 `daam-desktop.exe`）
+- **仍待真实交互桌面 (`WinSta0\Default`) 确认项**：
+  - 已更新嵌入前端产物的 `daam-desktop.exe` 在交互桌面中点击打卡同步驱动独立 `pet_window` / `bubble_window` 原生弹窗显示与位置锚定，以及叠加既有待测的真实 Antigravity `live` 流式与 DPAPI 原生密钥环联调。

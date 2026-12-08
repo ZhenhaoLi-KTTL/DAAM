@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createInitialChatState, type ChatState } from '../chat/chatState';
 import type { RuntimeSourceMode } from '../config/runtimeConfig';
+import { createInitialTodayState, type TodayState } from '../today/todayState';
 import type {
   AiConfigResponse,
   CharacterPackManifest,
@@ -99,6 +100,7 @@ interface RuntimeStoreState {
   aiConfigError: string | null;
   fallbackProbeLoading: boolean;
   fallbackProbeResult: (TestFallbackResponse & { checkedAt: string }) | null;
+  today: TodayState;
   resetForConnect: (meta?: {
     sourceMode: RuntimeSourceMode;
     windowLabel: WindowLabel;
@@ -133,6 +135,7 @@ interface RuntimeStoreState {
   setAiConfigError: (error: string | null) => void;
   setFallbackProbeLoading: (loading: boolean) => void;
   setFallbackProbeResult: (result: (TestFallbackResponse & { checkedAt: string }) | null) => void;
+  updateToday: (updater: (prev: TodayState) => TodayState) => void;
 }
 
 let nextLogId = 1;
@@ -169,6 +172,7 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
   aiConfigError: null,
   fallbackProbeLoading: false,
   fallbackProbeResult: null,
+  today: createInitialTodayState(),
 
   resetForConnect: (meta) =>
     set((state) => ({
@@ -194,6 +198,14 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
               needsReconcile: true,
             }
           : state.chat,
+      today: {
+        ...state.today,
+        loading: false,
+        routinesLoading: false,
+        error: null,
+        notice: null,
+        mutatingKeys: {},
+      },
     })),
 
   setPhase: (phase, errorDetail = null) =>
@@ -316,4 +328,9 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
   setFallbackProbeLoading: (fallbackProbeLoading) => set({ fallbackProbeLoading }),
 
   setFallbackProbeResult: (fallbackProbeResult) => set({ fallbackProbeResult }),
+
+  updateToday: (updater) =>
+    set((state) => ({
+      today: updater(state.today),
+    })),
 }));
