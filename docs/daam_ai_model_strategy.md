@@ -34,7 +34,7 @@
 | **`agy`（Google AI Ultra 原生池）** | `apps/desktop/**`（不含 `src-tauri/**`）、根配置（`.gitignore`/`bootstrap.json`/`orca.yaml`/`.env.example`）、`docs/contracts/**` 起草、M0 占位 `assets/sample-pack/pack.json` | M0 统筹与契约、`Orchestrator` 批改、`Neon` 看截图调 UI/FullCalendar、`Carbon` 全局架构拍板 | 若通过 M0 2 天运行期探针：`Hydrogen` 扛轻提醒/邮件抽取、`Neon` 扛 L1 闲聊与周复盘、`Carbon` 仅限月复盘（未过探针则停用） | 禁长会话不新开线程致上下文滚雪球；禁越界改 `backend/`/`src-tauri/` |
 | **`codex`（OpenAI GPT Pro 池）** | `backend/**`、`apps/desktop/src-tauri/**`、`scripts/**`、`pyproject.toml`/`uv.lock`/`Cargo.*` | FastAPI、SQLite 单写网关、Rust 薄壳握手、探针与连接器、pytest 闭环；里程碑盲审团时以只读异构席位审 `git diff`；`Astra` 专破底层硬坑 | `CoreBrain` 严格 JSON 排程（仅 `Sol`）；若 Antigravity 探针止损，同步兜底常规运行期任务 | 禁默认开 `Astra`；禁让 `Sol` 演深度中文人设 |
 | **Antigravity 内置 Claude 池（Ultra 第三方窄池）** | 无独占目录（用户显式触发） | 需看代码上下文的 PRTS 视觉高级感微调（单里程碑 ≤2 次） | 仅在通过运行期探针时用于**手动触发的深度情绪谈心**（日限 ≤5 轮） | 禁用于常规编码、全仓 Review 及晨晚报定时任务 |
-| **独立 `claude` CLI（\$20 Pro 池）** | 仅独占 `assets/sample-pack/**`（公开原创占位包）与 `.gitignore` 忽略的 `user_data/characters/**`（私有普瑞塞斯包） | 私有普瑞塞斯人设/台词精修、关键短文/契约审校、经用户显式交接的合入后 `<=3` 文件 UI 微调（默认 Sonnet，定稿台词用 Opus） | **完全不接入 DAAM 运行期** | M0 禁用；禁把第三方版权角色提交进公开 `assets/sample-pack/`；禁跑长链路代理编码与全仓扫描；每 5h 窗 ≤1 微任务（≤10 轮）且勤 `/clear` |
+| **独立 `claude` CLI（\$20 Pro 池）** | 仅独占 `assets/sample-pack/**`（公开原创占位包）与 `.gitignore` 忽略的 `user_data/characters/**`（私有普瑞塞斯包） | 私有普瑞塞斯人设/台词精修、关键短文/契约审校、经用户显式交接的合入后 `<=3` 文件 UI 微调（默认 Sonnet，定稿台词用 Opus） | **完全不接入 DAAM 运行期 / M5 无人值守自动监工循环** | M0 禁用；禁把第三方版权角色提交进公开 `assets/sample-pack/`；禁跑长链路代理编码与全仓扫描；永久排除在 M5 自动抽鞭子/监工循环之外；每 5h 窗 ≤1 微任务（≤10 轮）且勤 `/clear` |
 
 ---
 
@@ -96,6 +96,7 @@
 | **M2a 封板** | **Privacy & Email Injection Red-Teamer** | Gmail 小号只读隔离、`<untrusted_email_data>` 提示注入攻防、6 位验证码/Token URL 本地脱敏、`--no-optional-locks` |
 | **M2b 封板** | **Distributed Sync & Optimistic-Lock Verifier** | `AES-256-GCM` AAD/Nonce、`leases/<device_id>.json` 自动下线、`schema_ver` 停游标、`window_hash` 漂移拦截、`DAAM Plan` 三方哈希防回声 |
 | **M3 封板** | **Voice Latency & Memory Hygiene Auditor** | SenseVoice CPU 闲置 10 分钟卸载、Edge-TTS 连错 3 次冷却切 SAPI、`<3` 字中文检索兜底、`shared_facts` 防垃圾污染 |
+| **M5a / M5b 封板** | **Process Isolation & Runaway-Loop Red-Teamer** + **UX Anti-Annoyance Auditor** | `L3` WSL2/Docker `--network=none` 容器隔离（零宿主机 DPAPI/`%LOCALAPPDATA%`/`.git/hooks` 访问，无容器机锁死 `L2`）、三平面 Token 越权隔离、静/动态封杀 `--yolo` 与 `cmd.exe /c`、JobObject 急停灭树零僵尸、防作弊 Diff 闸门与 `<untrusted_worker_output>` 注入、六道额度/鬼打墙硬熔断、8 态 FSM 与 DND 防打扰折叠 |
 
 ### 6.2 防“橡皮图章”与控额度铁律
 1. **怎么拉起**：在 Antigravity 里直接并发 `invoke_subagent`（全只读、新上下文），并将其中 1 席交给异构阵营（例如 Orca 里用 `codex` 或 `claude` 做只读复核），彻底消除同源模型盲区。

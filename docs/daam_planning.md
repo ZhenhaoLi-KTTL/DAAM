@@ -14,7 +14,7 @@
 | **3. AI 场景分流与周额度** | **个人 GPT Pro（Codex CLI）+ 个人 Google AI Ultra（Antigravity 体系）**；**手动切换 + L0/L1/L2 自动省额**；保留 **OpenAI-compatible API 降级口** | **场景分流消除双跳卡顿**：L0 模板 0ms；闲聊单次流式直出；排程/混合意图走双核（先弹确认卡片再流式共情）；Antigravity 探针设 **2 天硬止损线**；额度遇 `401/403/429` 立即停轮询 |
 | **4. 数据源、内置日程与规划** | **Google 日历（OAuth 切 In Production 防 7 天过期）+ `DAAM Plan` 副日历（三方哈希回流）+ Gmail 专属小号原生过滤转发 + Outlook（`offline_access`）+ 本地 Git（`--no-optional-locks`）+ GitHub**；内置 **MIT 免费 `FullCalendar`** | **非阻塞乐观锁草案（`expires_at` + `window_hash`）**防过时方案砸烂新会议；Gmail 过滤器禁用 `-category:promotions` 改 `-unsubscribe -"退订"` + 本地脱敏 6 位验证码与登录链接；M2a 附保姆级设置指南 |
 | **5. 角色包、记忆与语音** | 可插拔 **`Character Pack`（`pack.json` 契约）**支持热切与混搭；首发参考**明日方舟·普瑞塞斯**（M1 CSS 像素小人 → M3 `PixiJS v7` + Live2D）；槽位化冷事实 + 中文短词检索兜底；M3 **`sherpa-onnx` + SenseVoice** | `shared_facts` 带 `fact_key + expires_at` + 主窗“我的档案”一键改错；中文 `<3` 字自动降级 `LIKE`/tags 补足 `FTS5 trigram`；Edge-TTS 连错 3 次冷却 30 分钟秒切 SAPI |
-| **6. 长期运维与远期能力** | 严禁以管理员（UAC）权限运行；托盘红绿灯 + 人话体检页 + 四大自救按钮 + 脱敏日志；M4 强锁私聊出站长连接手机桥接 + `/panic`；M5 外部独立式 **Gemini × Codex 协同编排器** | 明确声明 M5 `git worktree` **非 OS 沙箱**，仅用于个人信任仓库 + 高危命令人工审批 + 步数/时间/额度/鬼打墙三道硬熔断 |
+| **6. 长期运维与远期能力** | 严禁以管理员（UAC）权限运行；托盘红绿灯 + 人话体检页 + 四大自救按钮 + 脱敏日志；M4 强锁私聊出站长连接手机桥接 + `/panic`；M5 分两步演进：**M5a 被动 Agent 任务雷达与 L1/L2 辅助校准** + **M5b 受控监工（PRTS 静默校准）与外部独立式 Gemini × Codex 协同编排器** | 明确声明宿主机 `git worktree` **非 OS 沙箱**：**M5a 与 L2 本机轻便运行（免 Docker）**；**M5b `L3` 无人值守自动校准硬性要求 WSL2/Docker `--network=none` 容器沙箱隔离**（不挂宿主机 `%LOCALAPPDATA%`/DPAPI 与主 `.git/hooks`），叠加三平面最小权限隔离 + 客观防作弊闸门 + 高危人工审批 + 硬熔断 |
 
 ---
 
@@ -232,13 +232,46 @@ UI 顶部常驻模式开关：**`自动省额（默认）` / `锁定 Codex` / `�
 
 ---
 
-## 7. 远期规划（M5 外部独立工作流）：Gemini × Codex 协同开发编排器
+## 7. 远期规划（M5 外部独立工作流）：Agent 监工雷达与 Gemini × Codex 协同编排
 
 > [!WARNING]
-> **安全边界明确声明**：`git worktree` **仅隔离代码目录，并非操作系统权限沙箱**（同 Windows 用户下子进程仍可访问 DPAPI 凭据）。因此 M5 严格限定为**仅用于你自己信任的本地个人项目仓库**，启动前清洗 DAAM 敏感环境变量，并对**装陌生依赖、写仓库外路径、修改 `.git/hooks` 及外部联网**强制要求人工点审批确认。
+> **安全边界与进程卫生声明（选项 A：平时免容器轻便运行，挂机 `L3` 强制入箱）**：宿主机 `git worktree` **仅隔离代码目录，并非操作系统权限沙箱**（同 Windows 用户 SID 下子进程仍可访问 DPAPI `keyring` 凭据与本机文件）。因此：① **M5a 被动雷达与 `L2` 人工确认辅助校准默认在本机轻便运行（免装 Docker）**，仅限 `local_machine.yaml` 显式白名单的个人信任自研仓库；② **M5b `L3` 无人值守自动校准硬性要求 WSL2 / Docker `--network=none` 断网容器沙箱隔离**——容器仅挂载目标影子 `git worktree`，**绝不挂载**宿主机 `%LOCALAPPDATA%\DAAM` 与主仓 `.git/hooks`，物理上零 Windows DPAPI 句柄，仅经受限回环端点使用 Per-Job `m5_telemetry_token` 上报遥测；未就绪容器沙箱的机器上限锁死在 **`L2` 人工点击派发**；③ `proc.py` 对 M5 宿主机侧子进程强制执行**最小环境变量白名单清洗**（剥离 `DAAM_*`、`GITHUB_TOKEN`、宿主机 API Key 等凭据，并注入隔离的 `DAAM_DATA_DIR` 与 `DAAM_KEYRING_BACKEND=memory`），Node 系 CLI 直调 `node.exe <entry.js>` 或原生 `.exe`（**严禁 `cmd.exe /c` 与 `shell=True`**）；静态（`check_invariants.py`）与运行时双重封杀 `--dangerously-skip-permissions` / `--yolo` / `Full access` / 自动确认 `stdin`，并对装陌生依赖、写仓外路径、改 `.git/hooks` 或 CI、外网访问、合入与 `git push` 强制走乐观锁 `action_proposals` 人工审批。
 
-- **定位**：M0–M3 一行编排器代码都不写；M5 时作为独立外部工作流运行，桌宠只挂通用 `background_jobs` 进度面板充当指挥台与汇报员。
-- **流水线**：额度预检 → 建立 `git worktree` 影子目录 → **Gemini（架构/规划/前端）** 输出 Spec → 你确认 → **Codex（独立分支精准编码与单测）** → **三道硬熔断**（步数 `<=5` / 超时 `<=15m` / 5h `<30%` 或周 `<20%` 水位熔断 / 连续 2 轮同错鬼打墙熔断）→ **Gemini 或独立 Codex 会话交叉验收打分** → 你审阅报告拍板合并。
+### 7.1 分段定位与零侵入原则（M5a → M5b）
+- **M0–M4 零渗入纪律**：M0–M4 一行 M5 业务代码、表结构、WS 帧或 UI 空壳都不写；能力 100% 落在 M5，按 **M5a（被动 Agent 任务雷达 + L1/L2 辅助校准）→ M5b（主动受控监工 + Gemini × Codex 协同编排）** 两段推进。
+- **严禁黑魔法与越界接管**：严禁逆向/嗅探未公开进程、内存或私有 Socket，严禁窗口标题抓取/终端 OCR，严禁 `SendInput` 模拟按键“抽打”外部终端。用户在终端/Orca/IDE 手启的**外部非托管 Agent 仅做被动只读追踪与提醒人类**，绝不自动注入执行指令。
+
+### 7.2 追踪层、纯本机双表与三平面最小权限鉴权
+- **双轨合规摄取**：
+  - **M5a 外部会话轨道**：通过官方 Opt-in 生命周期 Hook（`scripts/agent_adapters/` 下 ~20 行纯标准库脚本，直连 `127.0.0.1`、`timeout <= 1.5s`、DAAM 未启动静默 `exit 0` fail-open）+ 遥测专用 MCP 状态上报 + 只读 `git --no-optional-locks` 进度侧证（5s 超时、仓级互斥锁、**严禁代码自动删除 `.git/index.lock`**，持续 `> 10s` 转人工处理），统一收敛至工具无关的轻量 `AgentEvent` 契约。
+  - **M5b 自有编排轨道**：由扩展后的 `proc.py` 持久双向管道消费 `codex app-server` 结构化 JSON-RPC 通知（拦截服务端审批请求转 `action_proposals`，支持 `turn/interrupt` 急停）与独立 `AgyStreamDriver`（与 M1 陪伴聊天零写权护栏物理隔离），并异步持续排空有界脱敏 `stderr` 环形缓冲防 64KB 死锁。
+- **三平面 Token 物理隔离**：
+  - **平面 1**：主 `X-DAAM-Token`（桌面 UI 专享，仅环境变量传递，绝不落盘）；
+  - **平面 2**：`DAAM_DATA_DIR/run/mcp_runtime.json`（仅限个人助手 `daam-mcp` 读写日程/邮件草案，**绝不暴露给外部 Coding Agent**）；
+  - **平面 3**：遥测专用平面（M5a `DAAM_DATA_DIR/run/agent_telemetry.json` + M5b Per-Job 临时 `m5_telemetry_token`），服务端硬性限权仅可访问遥测写入与只读指令拉取接口（单包 `<= 16KB` + 按任务限流 + 急停/完工即刻吊销），对日历、邮件、`shared_facts`、`tasks`、`time_blocks`、`action_proposals`、`ai_config`、`/ws` 与 `/internal/shutdown` **一律返回 `403`**。
+- **纯本机双表（零同步、防写锁饥饿）**：仅新增 `background_jobs` 与 `job_events`（全 `TEXT PRIMARY KEY` 禁 `AUTOINCREMENT`，**严禁进入 `SYNC_TABLES` / `sync_outbox`**）；FastAPI 内存中对高频心跳做 `30s` 合并后再过 `db.py` 单写锁，原始 `stdout/stderr` 轮转落盘 `DAAM_DATA_DIR/logs/jobs/`，不逐行塞进 SQLite。
+
+### 7.3 “PRTS 静默校准”交互体验与 8 态 FSM 零破坏映射
+- **反打扰与零额度监工**：拒绝吵闹“赛博包工头”与轮询式 LLM 盯梢——**状态探测与 95% 常规提示 100% 走确定性规则 + L0 本地模板（0 额度）**，仅在用户主动点击差异总结或诊断时按需消耗 L1 轻额度；角色包在 `pack_yaml.schema.json` 以可选 `agent_supervisor` 节点向后兼容扩展（缺失时回退中性工程文案）。
+- **5 类高信号态 & 严守冻结 8 态 FSM（绝不新增第 9 态）**：
+  - `running_healthy` → `idle` + 角落微缩状态点（静默零打扰，不抢占前台聊天/语音状态）；
+  - `waiting_for_human_approval`（显式区分 `AWAITING_HUMAN`，**绝不误判为停滞而连环催促**）→ `reminding` + `proposal` 气泡（高危审批点按钮通过 `workbench.navigate` 跳转 `workbench_window` `jobs` 路由查看完整命令与 diff，**绝不气泡盲批**，气泡仍禁放输入框且不顶掉已有待批卡片）；
+  - `stalled_thrashing_failed` → `concerned` + 一次性可操作告警（同原因 10 分钟冷却）；
+  - `verified_done` → `happy`（`ttl_ms` 自动回落 `idle`）+ 轻柔自动淡出简报；
+  - `user_paused_or_dnd` → `sleepy` / `idle`（`🌙 勿扰省电` 强制冻结全部自动校准并在退出时仅合并 1 条摘要，严禁补弹雪崩；`🚨 Kill Switch` 与 M4 手机 `/panic` 同步关闭每任务独立 Windows Job Object 灭杀整棵进程树、吊销临时 Token，且切回正常后**绝不自动续跑**）。
+
+### 7.4 三级监督自治阶梯、客观验收闸门与硬熔断（M5b 核心）
+- **三级自治（按任务独立配置）**：`L1 Observe & Alert`（默认，本机免容器观察与高信号告警）→ `L2 Assisted Whipping`（本机免容器跑客观闸门起草聚焦修复指令，人工点 1 下复制/派发）→ `L3 Bounded Auto-Whipping`（默认关闭、逐任务显式勾选，**必须同时满足两项硬前提：① `local_machine.yaml` 白名单个人信任 `git worktree`；② 已启用 WSL2/Docker `--network=none` 容器沙箱隔离，未配容器沙箱时最高锁死在 `L2`**）。为解开“审批悖论”，`L3` 自动循环严格收窄为“**工作区内改代码 + 执行预注册不可变验证闸门**”的纯 TDD 修复环；凡涉及装依赖、联网、改配置/钩子或触碰白名单外路径，**立即停机转为 `AWAITING_HUMAN`**。
+- **客观验收优先 + 防作弊 Diff 闸门**：零信任 Agent 自报完工，完工必须由监督器在目标 worktree 中通过 `proc.py` 独立执行任务契约预注册的不可变验证命令（`uv run ruff check` / `uv run pytest` / `pnpm tsc --noEmit` / `cargo check` / `scripts/check_invariants.py`）；验收前自动拦截改动越出 worktree 根目录、触碰 `.git/hooks`/`AGENTS.md`/`scripts/check_invariants.py`/未批依赖清单、或删减测试与新增 `skip/xfail` 绕过断言的行为。
+- **Tool-less 监督器防提示注入**：喂给监督器 LLM 的日志与 Diff 必须截断（`<= 4KB`）并包裹 `<untrusted_worker_output>`，**监督器 LLM 严禁绑定任何 Shell / 文件 / MCP 写工具**，仅允许输出受 Schema 约束的枚举决策（`NUDGE | PAUSE_HUMAN | STOP_STALLED | VERIFY`）与受限文本。
+- **六道硬熔断**：
+  1. **单子任务催促上限**：自动校准 `<= 2` 次（不可重置）+ 指数退避冷却（`120s → 240s → 480s`）；
+  2. **步数与时长上限**：整条流水线 `<= 5` 步、单步 `<= 15m`、无人值守总墙钟 `<= 45m`、无输出静默超时 M5b `5m` / M5a `10m`；
+  3. **确定性停滞与鬼打墙**：连续 2 轮相同归一化错误签名、连续 2 轮零有效 Diff、或 `tree_hash[n] == tree_hash[n-2]` 震荡，立刻停机并降级 `L2` 交人工；
+  4. **额度与风控前置熔断**：`5h < 40%` 禁重模型、`5h < 30%` 或 `weekly < 20%` 立即停机、`401/403/429` 全局瞬时拉闸、独立 `m5_daily_budget` 次数上限与单任务 Token 硬帽、**永久排除独立 `$20 Claude Pro` 池**；
+  5. **并发与单主租约锁**：同仓库并发 `<= 1`、全机 M5 并发 `<= 2`、双机模式下仅 `leases/<device_id>.json` Primary 节点可运行；
+  6. **物理急停优先权**：桌面 `Kill Switch` 与手机 `/panic` 同步灭杀进程树并锁定人工恢复。
+- **M5b 标准流水线**：额度与契约人工审批 → 独立 `git worktree` 影子分支（`daam/m5-<job_id>`）→ **Gemini** 输出 Spec → 人工确认 → **Codex** 编码与单测 → 带外客观闸门 +（未过且未触熔断时）有界自动校准 → 异构交叉验收打分 → 人工审阅报告后手动合并（严禁自动 merge 主分支与 `git push`）。
 
 ---
 
@@ -260,10 +293,14 @@ UI 顶部常驻模式开关：**`自动省额（默认）` / `锁定 Codex` / `�
 | **M2b：交互日程、成长分析与双机同步** | 2–3 周 | 接入 **`FullCalendar` 免费交互日/周/月表**；上线乐观锁 `action_proposals` 审批 + **`DAAM Plan` 独立副日历（三方哈希安全回流）** + Outlook 补齐 + 目标阶梯与真实成长诊断；表结构稳定后刷初始 `seed` 分片上线**全自动加密双机同步 + `leases/<device_id>.json` 自动下线另一端** | AI 每天帮你时间块排程、分工作、突发一句话重排，台式机与笔记本全自动无感交接且永不打架 |
 | **M3：语音与 Live2D** | 2 周 | `sherpa-onnx` + SenseVoice 离线中英混说 + Edge-TTS（3 次失败冷却切 SAPI + 振幅口型同步）；独立引入 `PixiJS v7` + Live2D 渲染器；槽位化“我的档案”管理 + 三层记忆与 `<3` 字中文检索兜底 | 按住快捷键语音对话，Live2D 角色开口共情且真正记得你的长期规律与目标 |
 | **M4：移动联动与生态** | 按需 | Telegram Long Polling / Discord Gateway 出站长连接（强锁私聊 + 唯一主人白名单 + `/panic` 急停）；按需开启 Obsidian / Notion / Todoist 与本地自定义声线 | 健身房出门手机发消息打卡聊天，自动写回当前主控电脑总账本 |
-| **M5：双 AI 协同开发** | 远期 | 外部独立式 `Gemini × Codex` 协同工作流 + `git worktree` + 高危人工审批 + 三道硬熔断 + 桌宠 `background_jobs` 流水线看板 | 对信任的个人仓库下达模块需求，自动完成架构/前端 → 编码单测 → 交叉验收，你最终拍板合并 |
+| **M5a：Agent 监工雷达与辅助校准** | 1–1.5 周 | 纯本机 `background_jobs` + `job_events` 双表与三平面遥测鉴权（`agent_telemetry.json`）；~20 行 fail-open Hook 适配脚本（Claude/Codex/Orca）+ 遥测 MCP 工具 + 只读 `git --no-optional-locks` 侧证；确定性 L1 停滞告警 + L2 辅助校准（8 态 FSM、零输入气泡与工作台 `jobs` 看板） | DAAM 关闭时外部 CLI 100% 零阻塞；遥测 Token 访问非遥测接口全返 `403`；L1 监测 0 LLM 额度消耗；真实会话卡确认/报错 10s 内准确触发桌宠高信号提醒；`check_invariants.py` 全绿 |
+| **M5b：受控监工与双 AI 协同编排** | 2–3 周 | 扩展 `proc.py`（持久双向管道、环境变量白名单、直调 `.exe`/`node.exe`、每任务 JobObject）；独立 `CodexAppServerDriver`（审批转 `action_proposals`）与 `AgyStreamDriver`；WSL2/Docker `--network=none` 沙箱适配器（`L3` 强制门槛，未配置锁死 `L2`）+ 独立 `git worktree` + 带外客观验收/防作弊 Diff 闸门 + Tool-less 监督器 + 六道硬熔断 + 外部 `Gemini × Codex` 编排闭环 | 验证 `L3` 容器无法访问宿主机 DPAPI/`%LOCALAPPDATA%`/主 `.git/hooks` 且外网阻断，未配容器机器强制锁定 `L2`；注入同错/0-diff/超时/越界写/模拟 `429` 五类对抗测试 100% 熔断或转人工且零僵尸进程；`<untrusted_worker_output>` 注入不可篡改闸门；`DAAM_LLM_MODE=replay` 下 0 额度跑通全测；通过 M5 盲审团 |
 
 > [!NOTE]
 > **2026-12-07 M0→M1 范围同步变更说明**：经 M0 真机联调验证后拍板确认——① 托盘四大自救按钮与带正式前端的全应用 GUI 10 轮启停同步顺延至 **M1**（随真实业务日志、热备与可拖拽桌宠一并落地，避免 M0 编写空壳；M0 阶段已通过后端 10 轮、Rust Job Object 10 轮及正式前端真机三窗与托盘退出验证）；② Antigravity 运行期无头流式探针（`agy.exe -p ... --output-format stream-json --print-timeout 40s`）已于 2026-12-07 在用户本机真实订阅登录态验证通过（`status=SUCCESS`、耗时 `9.40s`、精确返回 `"Lumen: One step at a time."`、`input_tokens=11795`），无需触发流式止损，额度统计走本地 `usage` 累计与 `DAAM_RUNTIME_DAILY_CAP`（M1/M1.5 正式接入时将精简工具与使用空 `cwd` 降耗时）。
+
+> [!NOTE]
+> **2026-12-08 M5 监工与“抽鞭子”能力评估补充**：经 4 席只读评审团（架构与范围 / 安全与额度红队 / 终端体验与人设 / 生态与技术机制）联合评估并经用户拍板 **选项 A**：第 7 节与路线图已将 M5 细化为 **`M5a（本机免容器被动雷达 + L1/L2 辅助校准）` + `M5b（有界受控监工 + Gemini × Codex 协同编排）`**，其中 **`L3` 无人值守自动校准硬性锁定为 WSL2/Docker `--network=none` 断网容器沙箱前置（未配置容器时自动锁死最高 `L2` 人工确认派发）** 并收窄为纯 TDD 修复环，以“PRTS 静默校准”替代吵闹式催促，写死三平面鉴权隔离、客观防作弊闸门与六道硬熔断，并严格维持 **M0–M4 零变更（不提前写任何 M5 代码、表结构或协议）**。
 
 ---
 
@@ -272,7 +309,7 @@ UI 顶部常驻模式开关：**`自动省额（默认）` / `锁定 Codex` / `�
 ```text
 DAAM/
 ├── AGENTS.md                     # 仓库开发宪法：锁死 Tauri v2 规范、127.0.0.1、单写者与代码风格约束
-├── scripts/                      # Just-in-Time 探针脚本 (M0: test_ai_*.py; M2a: test_gcal/gmail_imap.py)
+├── scripts/                      # Just-in-Time 探针与适配脚本 (M0: test_ai_*.py; M2a: test_gcal/gmail_imap.py; M5a: agent_adapters/)
 ├── apps/
 │   └── desktop/                  # Tauri 2 (零业务 Rust 薄壳) + React/TS/Tailwind/shadcn/FullCalendar
 │       ├── src/                  # pet_window + bubble_window + workbench_window (日程/审批/档案/额度/体检)
