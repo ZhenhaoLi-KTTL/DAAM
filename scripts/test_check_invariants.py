@@ -70,3 +70,25 @@ def test_python_process_gate(source, expected):
 def test_import_gate_preserves_the_frozen_module_allowlists():
     assert not source_findings(Path("backend/core/db.py"), "import sqlite3")
     assert not source_findings(Path("backend/ai_runtime/proc.py"), '__import__("subprocess")')
+
+
+def test_rust_lifetimes_do_not_consume_adjacent_comments():
+    source = """fn borrow<'a>(value: &'a str) -> &'a str {
+    // AUTOINCREMENT
+    value
+}
+fn other<'b>(value: &'b str) {}
+const FORBIDDEN: &str = "pythonw.exe";
+"""
+    findings = source_findings(Path("apps/desktop/src-tauri/src/example.rs"), source)
+    assert findings == [(6, "pythonw.exe is forbidden")]
+
+
+def test_jsx_apostrophes_do_not_consume_adjacent_comments():
+    source = """const one = <span>That's one</span>;
+    // AUTOINCREMENT
+    const two = <span>It's two</span>;
+    const url = 'http://localhost:18765';
+    """
+    findings = source_findings(Path("apps/desktop/src/components/example.tsx"), source)
+    assert findings == [(4, "use 127.0.0.1 in frontend API/WS client URLs")]

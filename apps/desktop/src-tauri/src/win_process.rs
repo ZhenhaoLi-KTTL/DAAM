@@ -17,8 +17,8 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_ALWAYS, OPEN_EXISTING,
+    CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, IsProcessInJob, JobObjectBasicAccountingInformation,
@@ -34,6 +34,8 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
+
+const LOG_ROTATE_BYTES: u64 = 25 * 1024 * 1024;
 
 pub(crate) struct Job(OwnedHandle);
 
@@ -139,9 +141,12 @@ pub(crate) fn start(
     let log = log_dir.join("backend.log");
     if log
         .metadata()
-        .is_ok_and(|file| file.len() >= 25 * 1024 * 1024)
+        .is_ok_and(|file| file.len() >= LOG_ROTATE_BYTES)
     {
-        fs::rename(&log, log_dir.join("backend.log.bak"))?;
+        // An external reader may still have the file open without delete sharing.
+        if let Err(error) = fs::rename(&log, log_dir.join("backend.log.bak")) {
+            eprintln!("DAAM kept the current backend.log because rotation failed: {error}");
+        }
     }
     let job = Job::new()?;
     let inherit = SECURITY_ATTRIBUTES {
@@ -164,7 +169,7 @@ pub(crate) fn start(
         CreateFileW(
             wide(log.as_os_str()).as_ptr(),
             FILE_APPEND_DATA,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             &inherit,
             OPEN_ALWAYS,
             FILE_ATTRIBUTE_NORMAL,

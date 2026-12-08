@@ -4,6 +4,7 @@ mod bootstrap;
 mod runtime;
 mod shutdown;
 mod win_process;
+mod windows;
 
 use std::sync::Mutex;
 
@@ -18,7 +19,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_
 use bootstrap::Settings;
 use runtime::{Backend, RuntimeConfig};
 
-const WINDOW_LABELS: [&str; 3] = ["pet_window", "bubble_window", "workbench_window"];
+use windows::{
+    open_workbench_window, recall_pet, recall_pet_window, show_workbench, sync_bubble_anchor,
+    toggle_bubble, WINDOW_LABELS,
+};
 type Runtime = Mutex<Option<Backend>>;
 
 #[tauri::command]
@@ -35,26 +39,6 @@ fn get_runtime_config(
         .as_ref()
         .map(|backend| backend.config().clone())
         .ok_or_else(|| "DAAM runtime is stopping".to_owned())
-}
-
-fn show_workbench(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window(WINDOW_LABELS[2]) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
-}
-
-fn toggle_bubble(app: &tauri::AppHandle) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window(WINDOW_LABELS[1]) {
-        if window.is_visible()? {
-            window.hide()?;
-        } else {
-            window.unminimize()?;
-            window.show()?;
-        }
-    }
-    Ok(())
 }
 
 fn setup_windows(app: &tauri::App, settings: &Settings) -> tauri::Result<()> {
@@ -74,6 +58,9 @@ fn setup_windows(app: &tauri::App, settings: &Settings) -> tauri::Result<()> {
             .data_directory(settings.data_dir.join("WebView2"))
             .inner_size(width, height)
             .visible(index != 1)
+            .focused(!tool_window)
+            .focusable(index != 1)
+            .minimizable(!tool_window)
             .decorations(!tool_window)
             .always_on_top(tool_window)
             .skip_taskbar(tool_window)
@@ -90,19 +77,22 @@ fn setup_windows(app: &tauri::App, settings: &Settings) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开工作台", true, None::<&str>)?;
     let bubble = MenuItem::with_id(app, "bubble", "显示/隐藏气泡窗", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 DAAM", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &bubble, &quit])?;
+    let recall = MenuItem::with_id(app, "recall_pet", "召回桌宠", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &bubble, &recall, &quit])?;
     let mut tray = TrayIconBuilder::new()
         .tooltip("DAAM")
         .menu(&menu)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "open" => show_workbench(app),
-            "bubble" => {
-                if let Err(error) = toggle_bubble(app) {
-                    eprintln!("DAAM could not toggle the bubble window: {error}");
-                }
+        .on_menu_event(|app, event| {
+            let result = match event.id.as_ref() {
+                "open" => show_workbench(app),
+                "bubble" => toggle_bubble(app),
+                "recall_pet" => recall_pet(app),
+                "quit" => return app.exit(0),
+                _ => return,
+            };
+            if let Err(error) = result {
+                eprintln!("DAAM tray action failed: {error}");
             }
-            "quit" => app.exit(0),
-            _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
@@ -142,7 +132,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if !settings.dev_mode {
             return Err("the Tauri dev build requires DAAM_DEV_MODE=1".into());
         }
-        if let Some(port) = std::env::var_os("DAAM_VITE_PORT") {
+        if let Some(port) = std::env::var_os("DAAM_VITE_PORT").filter(|port| !port.is_empty()) {
             let port = port
                 .to_str()
                 .and_then(|port| port.trim().parse::<u16>().ok())
@@ -154,11 +144,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut builder = tauri::Builder::default();
     if !settings.allow_multi_instance {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            show_workbench(app)
+            if let Err(error) = show_workbench(app) {
+                eprintln!("DAAM could not open the workbench: {error}");
+            }
         }));
     }
     builder
-        .invoke_handler(tauri::generate_handler![get_runtime_config])
+        .invoke_handler(tauri::generate_handler![
+            get_runtime_config,
+            sync_bubble_anchor,
+            open_workbench_window,
+            recall_pet_window,
+        ])
         .setup(move |app| {
             if let Err(error) = start_backend_and_windows(app, &settings) {
                 // Tauri panics on an error returned by this setup callback.

@@ -1,4 +1,18 @@
-# M0 后端启动、鉴权与退出
+# DAAM 后端
+
+## M1-S1 后端交接
+
+2026-12-07，Windows 11、Python 3.12。下列实现和验证对应 [M1-S1 冻结交接](../docs/contracts/m1_architecture_and_handoff.md)。下方 M0 记录保留当时的决定和验证结果。
+
+- [SQLite 网关](core/db.py) 在 launcher 写出 ready 事件前执行 [0001 迁移](core/migrations/0001_init.sql)。旧库的 `user_version=0` 时先用 SQLite Online Backup 生成 `daam.db.bak`，通过 `quick_check` 后替换备份。备份读取已提交的数据库和 WAL 页面。DDL 与 `user_version=1` 一起提交，迁移出错则回滚。新库直接建表，高于版本 1 的数据库会阻止启动。回退时先停后端，再使用预迁移备份恢复旧数据库。 [Python 3.12 sqlite3 文档](https://docs.python.org/3.12/library/sqlite3.html)
+- [HLC](core/hlc.py) 使用冻结的 13 位 UTC 毫秒、4 位计数和设备 ID。设备 ID 生成一次并保存到 `app_state`。启动时从六张同步表的最大时间戳与 `app_state.last_hlc` 中取较新值。写入同步记录的调用方在同一写事务里调用 `Database.next_hlc(connection)`，使时间戳和记录一起提交。时钟回拨时递增计数，计数满时推进一毫秒，保持字符串排序与写入顺序一致。
+- [角色包加载器](persona_memory/packs.py) 启动时读取公开示例和 `user_data/characters` 下的用户包。包或 YAML 校验失败时，列表保留带 `validation_error` 的条目，切换和资源接口只使用有效包。示例包先加载，用户包按目录名排序，重复 ID 中第一个有效包可用。已保存的包失效时选择第一个有效包并保存。全部失效时列表和快照以 `unavailable` 满足非空 ID 契约，此时没有激活条目。清单未声明伴随文件字段时检测同名 YAML，声明 `null` 时视为没有该文件。修改清单或 YAML 后重启后端即可重扫。
+- [角色包接口](app.py) 通过 `GET /api/v1/packs` 提供清单和当前选择，`POST /api/v1/packs/active` 接受 `{"pack_id":"…"}` 并在写入成功后广播 `pack.switched`。前端可直接使用切换响应中的清单，收到其他窗口触发的 `pack.switched` 时可刷新列表。资源接口只响应契约列出的四类图片，拒绝路径穿越、盘符、设备名、符号链接和目录联接。前端用 `X-DAAM-Token` 获取图片响应并转换为 Blob URL。成功响应带 `Cache-Control: no-store`。普通 HTTP 请求和浏览器预检都检查 Host 与 Origin。开发端口变量为空时使用冻结默认值。
+- [L0 窗口消息](ws.py) 由一份共享状态驱动。轻戳用 YAML 的 `poke` 文本和可选表情，单击用 YAML 的 `greeting`，缺少 YAML 时读取清单中的同名模板。双击广播 `workbench.navigate` 到 `today`，前端可调用桌面命令打开工作台。拖动开始和结束分别广播 `listening` 与 `idle`。气泡显示后持续到当前气泡的确认、关闭或替换操作。两个按钮分别使用 `acknowledge` 与 `dismiss`，旧气泡的操作不会改变当前气泡。新快照带当前头像、气泡和 `active_provider=l0_template`，`DAAM_SAFE_MODE=1` 时报告 `safe_mode=true`。
+- [依赖与锁](../pyproject.toml) 按批准范围新增 PyYAML 和 cryptography。角色包在启动时需要原在开发组的 jsonschema，因此把现有校验器移到运行依赖。离线锁定的 PyYAML 为 6.0.3。cryptography 原作为 Linux 间接依赖锁定在 51.0.1，本机只缓存了可以在 Windows CPython 3.12 安装的 50.0.2 wheel，因此用该版本生成统一锁文件。解析使用已有缓存的包索引和 wheel 元数据，临时解析配置已移除。标准 `uv lock --offline` 和 `uv sync --locked --offline` 随后通过。 [uv 依赖解析文档](https://docs.astral.sh/uv/concepts/resolution/)
+- [静态检查](../scripts/check_invariants.py) 将 Rust 字符字面量与 Python、JavaScript 和 SQL 的单引号用法分开识别，Rust 生命周期和 JSX 文本里的撇号无法跨行吞掉注释。回归测试直接检查诊断行号。Ruff、58 项 pytest、契约与红线检查均通过。真实 Python launcher 的 10 轮启动和退出通过，开发与生产来源各五轮。
+
+## M0 后端启动、鉴权与退出
 
 2026-12-07，Windows 11。以下实现在 `487aee1` 的 Python 工具链和冻结契约基础上落地，供 Tauri 与前端在下一轮串行交接时接入。端口、握手消息和 WebSocket 帧以 [运行期 IPC 契约](../docs/contracts/runtime_ipc.json) 和 [WebSocket 契约](../docs/contracts/ws_protocol.schema.json) 为准。
 

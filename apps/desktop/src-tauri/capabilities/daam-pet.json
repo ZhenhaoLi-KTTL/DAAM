@@ -1,0 +1,10 @@
+{
+  "identifier": "daam-pet",
+  "description": "Allow the pet webview to start a native window drag.",
+  "windows": [
+    "pet_window"
+  ],
+  "permissions": [
+    "core:window:allow-start-dragging"
+  ]
+}

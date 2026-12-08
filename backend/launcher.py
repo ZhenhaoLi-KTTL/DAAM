@@ -4,7 +4,6 @@ import json
 import os
 import socket
 import sys
-from pathlib import Path
 
 import uvicorn
 
@@ -12,14 +11,10 @@ from backend.app import create_app
 from backend.config import LOOPBACK, PROTOCOL_VERSION, Settings
 from backend.core.db import Database
 
-SAMPLE_PACK = Path(__file__).resolve().parents[1] / "assets/sample-pack/pack.json"
 BACKLOG = 128
 
 
 def run(settings: Settings) -> None:
-    pack_id = json.loads(SAMPLE_PACK.read_text(encoding="utf-8"))["id"]
-    if not isinstance(pack_id, str) or not pack_id:
-        raise ValueError("sample pack must have an id")
     database = Database(settings.data_dir / "daam.db")
 
     def request_exit() -> None:
@@ -31,7 +26,7 @@ def run(settings: Settings) -> None:
         bound.bind((LOOPBACK, settings.port))
         database.initialize()
         config = uvicorn.Config(
-            create_app(settings, pack_id, request_exit),
+            create_app(settings, database, request_exit),
             backlog=BACKLOG,
             proxy_headers=False,
             access_log=False,

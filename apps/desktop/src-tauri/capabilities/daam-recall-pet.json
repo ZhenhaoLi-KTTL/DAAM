@@ -1,0 +1,10 @@
+{
+  "identifier": "daam-recall-pet",
+  "description": "Let the workbench recall the pet.",
+  "windows": [
+    "workbench_window"
+  ],
+  "permissions": [
+    "allow-recall-pet-window"
+  ]
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recall-pet-window"
+description = "Enables the recall_pet_window command without any pre-configured scope."
+commands.allow = ["recall_pet_window"]
+
+[[permission]]
+identifier = "deny-recall-pet-window"
+description = "Denies the recall_pet_window command without any pre-configured scope."
+commands.deny = ["recall_pet_window"]

@@ -1,4 +1,17 @@
-# M0 Tauri 薄壳
+# DAAM Tauri 薄壳
+
+## M1-S1 桌面交接
+
+2026-12-07，Windows 11。以下实现对应 [M1 桌面 IPC 契约](../../../docs/contracts/runtime_ipc.json)。下方 M0 记录保留原方案及其验证结果。
+
+- [窗口命令](src/windows.rs) 和 [Tauri 权限](capabilities/) 按调用窗口授权。只有 `pet_window` 获得 `core:window:allow-start-dragging`。桌宠和气泡能调用 `sync_bubble_anchor` 与 `open_workbench_window`，工作台能调用 `recall_pet_window`。应用命令同时检查调用方窗口标签。
+- 前端通过 `invoke("sync_bubble_anchor", { visible, width, height })` 显示或隐藏气泡。宽和高可省略并沿用当前窗口尺寸。显式尺寸用逻辑像素，宽为 120 至 600，高为 80 至 480。气泡优先置于桌宠右侧，右侧放不下且左侧有空间时放到左侧，再限制在当前显示器工作区内。工作区扣除了任务栏。切换显示器时以目标显示器比例计算位置，再用窗口当前 DPI 转换为 Tauri 的逻辑位置。气泡由不可激活的工具窗口显示，鼠标可点击动作按钮。 [Tauri 窗口 API](https://docs.rs/tauri/latest/tauri/webview/struct.WebviewWindow.html) · [Tauri 显示器工作区](https://docs.rs/tauri/latest/tauri/window/struct.Monitor.html)
+- `open_workbench_window` 恢复、显示并聚焦工作台。工作台的 `recall_pet_window` 和托盘的「召回桌宠」共用实现，将桌宠放到主显示器工作区中心，并重新定位可见气泡。托盘的气泡开关也使用同一套定位逻辑。 [Tauri 事件与托盘接入](src/main.rs)
+- [CSP](tauri.conf.json) 增加 `img-src 'self' data: blob:`，允许前端显示后端认证后下载的 Blob 图片，同时用 `object-src 'none'`、`base-uri 'self'` 和 `form-action 'none'` 限制页面可发起的操作。
+- [关停状态解析](src/shutdown.rs) 接受有无原因短语的 HTTP 200 和 202。后端日志在启动时达到 25 MiB 就尝试滚动到 `backend.log.bak`。新句柄允许删除共享。外部读取器阻止改名时，记录失败原因后继续尝试追加原日志，让滚动失败本身不会中止启动。 [Windows 文件共享标志](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
+- `cargo test --locked --offline` 通过 11 项默认单测，其中包括工作区靠边、负坐标、超大尺寸和无原因短语的 HTTP 状态。用隔离数据、内存 keyring 和 replay 模式运行 `--include-ignored` 时共 12 项通过，额外覆盖真实 Windows Job Object 的十轮退出和强制回收。离线 `cargo check`、`cargo build --locked --offline --features custom-protocol`、现有前端的 TypeScript 与 ESLint 检查也通过。待前端接入后在真实桌面验证混合 DPI 显示器和输入焦点行为。
+
+## M0 Tauri 薄壳
 
 2026-12-07，Windows 11，Rust 1.100.1。薄壳接入了冻结的 [Python 运行期契约](../../../docs/contracts/runtime_ipc.json)。后端仍负责 HTTP、WebSocket、SQLite 和退出前刷盘，Rust 负责窗口、IPC 与进程生命周期。
 

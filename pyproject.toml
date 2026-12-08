@@ -10,6 +10,9 @@ dependencies = [
     "python-dotenv",
     "httpx",
     "keyring",
+    "jsonschema",
+    "PyYAML",
+    "cryptography",
 ]
 
 [dependency-groups]
@@ -17,7 +20,6 @@ dev = [
     "pytest",
     "pytest-asyncio",
     "ruff",
-    "jsonschema",
 ]
 
 [tool.ruff]

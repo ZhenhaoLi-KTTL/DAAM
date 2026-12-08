@@ -24,16 +24,19 @@ PRIVATE_IP = re.compile(
     r"普瑞[塞赛]斯|明日方舟|(?<![a-z0-9])(?:arknights|priestess)(?![a-z0-9])",
     re.IGNORECASE,
 )
-STRINGS = (
-    r'("""[\s\S]*?"""|'
-    r"""'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"""
-    r"`(?:\\.|[^`\\])*`|(?<=:)//)"
-)
+DOUBLE = r'"(?:\\.|[^"\\])*"'
+LINE_SINGLE = r"'(?:\\\r?\n|\\.|[^'\\\r\n])*'"
+RUST_CHAR = r"""'(?:[^'\\\r\n]|\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|[^\r\n]))'"""
+SQL_SINGLE = r"'(?:''|[^'])*'"
+TRIPLE_QUOTES = r"""\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?'''"""
+TEMPLATE = r"\x60(?:\\.|[^\x60\\])*\x60"
+JS_COMMENTS = r"|/\*[\s\S]*?\*/|//[^\n]*"
 COMMENT_PATTERNS = {
-    ".py": re.compile(STRINGS + r"|#[^\n]*"),
-    ".sql": re.compile(STRINGS + r"|--[^\n]*|/\*[\s\S]*?\*/"),
+    ".py": re.compile(rf"({TRIPLE_QUOTES}|{DOUBLE}|{LINE_SINGLE})|#[^\n]*"),
+    ".sql": re.compile(rf"({DOUBLE}|{SQL_SINGLE})|--[^\n]*|/\*[\s\S]*?\*/"),
+    ".rs": re.compile(rf"({DOUBLE}|{RUST_CHAR})" + JS_COMMENTS),
 }
-DEFAULT_COMMENTS = re.compile(STRINGS + r"|/\*[\s\S]*?\*/|//[^\n]*")
+DEFAULT_COMMENTS = re.compile(rf"({DOUBLE}|{LINE_SINGLE}|{TEMPLATE}|(?<=:)//)" + JS_COMMENTS)
 SOURCE_RULES = {
     "AUTOINCREMENT is forbidden": re.compile(r"\bAUTOINCREMENT\b", re.IGNORECASE),
     "pythonw.exe is forbidden": re.compile(r"\bpythonw\.exe\b", re.IGNORECASE),

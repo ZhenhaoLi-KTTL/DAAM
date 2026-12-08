@@ -15,7 +15,7 @@ LlmMode = Literal["mock", "replay", "live"]
 
 def read_port(env: Mapping[str, str], name: str, default: int, *, minimum: int = 0) -> int:
     try:
-        port = int(env.get(name, str(default)))
+        port = int(env.get(name) or default)
     except ValueError:
         port = -1
     if not minimum <= port <= 65535:
@@ -30,6 +30,7 @@ class Settings:
     port: int
     origins: tuple[str, ...]
     llm_mode: LlmMode
+    safe_mode: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -56,4 +57,4 @@ class Settings:
         llm_mode = env.get("DAAM_LLM_MODE", "replay" if dev else "mock")
         if llm_mode not in ("mock", "replay", "live"):
             raise ValueError("DAAM_LLM_MODE must be mock, replay or live")
-        return cls(directory, token, port, origins, llm_mode)
+        return cls(directory, token, port, origins, llm_mode, env.get("DAAM_SAFE_MODE") == "1")

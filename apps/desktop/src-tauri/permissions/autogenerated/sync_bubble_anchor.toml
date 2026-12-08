@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sync-bubble-anchor"
+description = "Enables the sync_bubble_anchor command without any pre-configured scope."
+commands.allow = ["sync_bubble_anchor"]
+
+[[permission]]
+identifier = "deny-sync-bubble-anchor"
+description = "Denies the sync_bubble_anchor command without any pre-configured scope."
+commands.deny = ["sync_bubble_anchor"]

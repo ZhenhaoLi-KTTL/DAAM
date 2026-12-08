@@ -1,9 +1,10 @@
-"""Authenticated window connections and the M0 WebSocket messages."""
+"""Authenticated window connections and shared desktop WebSocket state."""
 
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from random import choice
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -11,6 +12,8 @@ from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
 
 from backend.config import PROTOCOL_VERSION, TOKEN_PATTERN, Settings
+from backend.core.db import Database
+from backend.persona_memory.packs import CharacterPack
 from backend.security import host_allowed, valid_token
 
 Window = Literal["pet", "bubble", "workbench"]
@@ -115,9 +118,12 @@ class Peer:
 
 
 class WindowConnections:
-    def __init__(self, settings: Settings, active_pack_id: str):
+    def __init__(self, settings: Settings, active_pack: CharacterPack | None):
         self.settings = settings
-        self.active_pack_id = active_pack_id
+        self.active_pack = active_pack
+        self.avatar_state = "idle"
+        self.active_bubble: dict | None = None
+        self._state_lock = asyncio.Lock()
         self.peers: set[Peer] = set()
         self.stopping = False
 
@@ -144,10 +150,12 @@ class WindowConnections:
             and not forbidden_query
         )
         # Upgrade only long enough to deliver the contract close code on rejected transport.
-        await socket.accept()
         if not permitted:
-            await socket.close(4003)
+            with suppress(WebSocketDisconnect):
+                await socket.accept()
+                await socket.close(4003)
             return
+        await socket.accept()
         if self.stopping:
             await socket.close(1001)
             return
@@ -194,23 +202,133 @@ class WindowConnections:
             await peer.close(4002)
         elif isinstance(frame, Ping):
             await peer.send({"type": "pong"})
-        elif isinstance(frame, (StateSyncRequest, WindowReady)):
-            await peer.send(
-                {
-                    "type": "state.snapshot",
-                    "avatar_state": "idle",
-                    "active_pack_id": self.active_pack_id,
-                    "runtime_health": "green",
-                    "kill_switch_mode": "normal",
-                    "llm_mode": self.settings.llm_mode,
-                    "active_bubble": None,
-                }
-            )
+        else:
+            async with self._state_lock:
+                if self.stopping:
+                    return
+                if isinstance(frame, (StateSyncRequest, WindowReady)):
+                    await peer.send(
+                        {
+                            "type": "state.snapshot",
+                            "avatar_state": self.avatar_state,
+                            "active_pack_id": self.active_pack_id,
+                            "runtime_health": "green",
+                            "kill_switch_mode": "normal",
+                            "llm_mode": self.settings.llm_mode,
+                            "active_bubble": self.active_bubble,
+                            "safe_mode": self.settings.safe_mode,
+                            "active_provider": "l0_template",
+                        }
+                    )
+                elif isinstance(frame, PetInteract):
+                    await self.pet_interact(frame)
+                elif isinstance(frame, BubbleAction):
+                    await self.bubble_action(peer, frame)
+
+    @property
+    def active_pack_id(self) -> str:
+        # The frozen snapshot and list schemas require a nonempty ID even without a valid pack.
+        return self.active_pack.id if self.active_pack else "unavailable"
+
+    async def broadcast(self, *messages: dict) -> None:
+        async def send_to(peer: Peer) -> None:
+            try:
+                async with asyncio.timeout(0.5):
+                    for message in messages:
+                        await peer.send(message)
+            except (OSError, RuntimeError, TimeoutError, WebSocketDisconnect):
+                self.peers.discard(peer)
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(0.5):
+                        await peer.close(1001)
+
+        await asyncio.gather(*(send_to(peer) for peer in tuple(self.peers) if peer.authenticated))
+
+    async def switch_pack(self, pack: CharacterPack, database: Database) -> str:
+        async with self._state_lock:
+            previous = self.active_pack_id
+            if self.active_pack is pack:
+                return previous
+            database.set_state("active_pack_id", pack.id)
+            self.active_pack = pack
+            messages = [{"type": "pack.switched", "pack_id": pack.id, "previous_pack_id": previous}]
+            if self.active_bubble:
+                messages.append(self.dismiss_bubble("replaced"))
+            if self.avatar_state != "idle":
+                messages.append(self.set_avatar("idle", "pack.switched"))
+            await self.broadcast(*messages)
+            return previous
+
+    def set_avatar(self, state: str, reason: str) -> dict:
+        previous = self.avatar_state
+        self.avatar_state = state
+        return {
+            "type": "avatar.state_changed",
+            "state": state,
+            "previous_state": previous,
+            "reason": reason,
+        }
+
+    def dismiss_bubble(self, reason: str) -> dict:
+        assert self.active_bubble is not None
+        bubble_id = self.active_bubble["bubble_id"]
+        self.active_bubble = None
+        return {"type": "bubble.dismiss", "bubble_id": bubble_id, "reason": reason}
+
+    async def pet_interact(self, frame: PetInteract) -> None:
+        state = {
+            "poke": "happy",
+            "click": "happy",
+            "double_click": "listening",
+            "drag_start": "listening",
+            "drag_end": "idle",
+        }[frame.action]
+        text = None
+        pack = self.active_pack
+        if pack and frame.action in ("poke", "click"):
+            key = "poke" if frame.action == "poke" else "greeting"
+            if pack.templates:
+                template = choice(pack.templates[key])
+                if key == "poke":
+                    state = template.get("avatar_state", state)
+                    text = template["text"]
+                else:
+                    text = template
+            elif pack.manifest:
+                text = pack.manifest.get("l0_templates", {}).get(key)
+
+        messages = [self.set_avatar(state, frame.action)]
+        if text:
+            if self.active_bubble:
+                messages.append(self.dismiss_bubble("replaced"))
+            self.active_bubble = {
+                "bubble_id": uuid4().hex,
+                "text": text,
+                "severity": "info",
+                "actions": [
+                    {"action_id": "acknowledge", "label": "知道了", "style": "primary"},
+                    {"action_id": "dismiss", "label": "关闭", "style": "secondary"},
+                ],
+            }
+            messages.append({"type": "bubble.show", "bubble": self.active_bubble})
+        elif frame.action == "double_click":
+            messages.append({"type": "workbench.navigate", "route": "today"})
+        await self.broadcast(*messages)
+
+    async def bubble_action(self, peer: Peer, frame: BubbleAction) -> None:
+        bubble = self.active_bubble
+        action_id = "acknowledge" if frame.action_id == "ack" else frame.action_id
+        if (
+            bubble
+            and bubble["bubble_id"] == frame.bubble_id
+            and any(action["action_id"] == action_id for action in bubble["actions"])
+        ):
+            await self.broadcast(self.dismiss_bubble("user_action"))
         else:
             reply = {
                 "type": "error",
-                "code": "action_unavailable",
-                "message": "This action is not available in the M0 transport.",
+                "code": "bubble_action_unavailable",
+                "message": "The bubble or action is no longer available.",
             }
             if frame.request_id:
                 reply["request_id"] = frame.request_id

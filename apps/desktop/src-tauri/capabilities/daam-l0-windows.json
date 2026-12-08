@@ -1,0 +1,12 @@
+{
+  "identifier": "daam-l0-windows",
+  "description": "Let the pet and bubble synchronize the bubble or open the workbench.",
+  "windows": [
+    "pet_window",
+    "bubble_window"
+  ],
+  "permissions": [
+    "allow-sync-bubble-anchor",
+    "allow-open-workbench-window"
+  ]
+}

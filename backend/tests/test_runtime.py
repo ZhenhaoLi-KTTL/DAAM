@@ -10,7 +10,6 @@ from starlette.websockets import WebSocketDisconnect
 from backend.app import create_app
 from backend.config import Settings
 from backend.core.db import Database
-from scripts._probe_process import isolated_workspace
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "ab" * 32
@@ -22,22 +21,9 @@ pytestmark = pytest.mark.invariant
 
 
 @pytest.fixture
-def settings(monkeypatch):
-    with isolated_workspace() as workspace:
-        monkeypatch.setenv("DAAM_DATA_DIR", str(workspace / "data"))
-        monkeypatch.setenv("DAAM_KEYRING_BACKEND", "memory")
-        monkeypatch.setenv("DAAM_DEV_PORT", "0")
-        monkeypatch.setenv("DAAM_VITE_PORT", "5173")
-        monkeypatch.setenv("DAAM_DEV_MODE", "1")
-        monkeypatch.setenv("DAAM_AUTH_TOKEN", TOKEN)
-        monkeypatch.delenv("DAAM_LLM_MODE", raising=False)
-        yield Settings.from_env()
-
-
-@pytest.fixture
-def transport(settings):
+def transport(settings, database):
     exit_requests = []
-    app = create_app(settings, "daam-sample-lumen", lambda: exit_requests.append(True))
+    app = create_app(settings, database, lambda: exit_requests.append(True))
 
     async def failed_health():
         raise RuntimeError("synthetic health failure")
@@ -52,7 +38,11 @@ def test_settings_follow_env_and_do_not_expose_token(settings, monkeypatch):
     assert settings.llm_mode == "replay"
     assert ORIGIN in settings.origins
     assert TOKEN not in repr(settings)
-    monkeypatch.delenv("DAAM_DEV_PORT")
+    monkeypatch.setenv("DAAM_DEV_PORT", "")
+    monkeypatch.setenv("DAAM_VITE_PORT", "")
+    defaults = Settings.from_env()
+    assert defaults.port == 18765
+    assert defaults.origins[-2:] == ("http://127.0.0.1:5173", "http://localhost:5173")
     monkeypatch.setenv("DAAM_VITE_PORT", "5179")
     dev = Settings.from_env()
     assert dev.port == 18765
@@ -224,10 +214,10 @@ def test_shutdown_notifies_all_authenticated_windows_once(transport):
         assert exit_requests == [True]
 
 
-def test_shutdown_notifies_healthy_windows_when_one_peer_disconnected(settings):
+def test_shutdown_notifies_healthy_windows_when_one_peer_disconnected(settings, database):
     exit_requests = []
     failed_writes = []
-    app = create_app(settings, "daam-sample-lumen", lambda: exit_requests.append(True))
+    app = create_app(settings, database, lambda: exit_requests.append(True))
 
     async def disconnect_during_shutdown(scope, receive, send):
         if scope["type"] != "websocket" or (b"x-test-disconnect", b"1") not in scope["headers"]:

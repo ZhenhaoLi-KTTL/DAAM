@@ -62,7 +62,11 @@ pub(crate) fn request_shutdown(port: u16, token: &str, deadline: Instant) -> io:
         }
         length += received;
         if let Some(end) = response[..length].iter().position(|byte| *byte == b'\n') {
-            let mut fields = response[..end].split(|byte| *byte == b' ');
+            let line = &response[..end];
+            let mut fields = line
+                .strip_suffix(b"\r")
+                .unwrap_or(line)
+                .split(|byte| *byte == b' ');
             let version = fields.next();
             let status = fields.next();
             if matches!(version, Some(b"HTTP/1.1" | b"HTTP/1.0"))
@@ -120,7 +124,9 @@ mod tests {
     #[test]
     fn accepts_frozen_http_statuses() -> io::Result<()> {
         exchange("200 OK")?;
-        exchange("202 Accepted")
+        exchange("202 Accepted")?;
+        exchange("200")?;
+        exchange("202")
     }
 
     #[test]
