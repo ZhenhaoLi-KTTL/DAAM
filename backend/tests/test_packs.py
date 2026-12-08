@@ -130,6 +130,102 @@ def test_discovery_reports_broken_packs_and_rejects_duplicate_ids(pack_repo):
     assert "Duplicate character pack id" in bad["shadow"]
 
 
+def test_chat_uses_pinned_persona_and_character_scoped_hlc_pages(
+    settings, database, pack_repo, monkeypatch
+):
+    from dataclasses import replace
+
+    from backend.ai_runtime import proc
+    from backend.config import DailyCap
+
+    persona_file = pack_repo / "user_data/characters" / PRIVATE_ID / "persona.yaml"
+    persona = yaml.safe_load(persona_file.read_text("utf-8"))
+    persona.update(
+        style_rules=["Keep it short."],
+        few_shot_examples=[
+            {
+                "user": "Example question",
+                "assistant": "Example response",
+            }
+        ],
+    )
+    persona_file.write_text(yaml.safe_dump(persona), "utf-8")
+    prompts = []
+
+    async def synthetic(_exe, messages, _dir, _timeout):
+        prompts.append(messages)
+        yield {
+            "event": "result",
+            "result": {
+                "response": "One reply",
+                "status": "SUCCESS",
+                "usage": {"input_tokens": 5, "output_tokens": 2},
+            },
+        }
+
+    monkeypatch.setattr(proc, "agy_executable", lambda: "synthetic.exe")
+    monkeypatch.setattr(proc, "agy_events", synthetic)
+    with (
+        build_client(
+            replace(settings, llm_mode="live", daily_cap=DailyCap(light=2)), database, pack_repo
+        ) as client,
+        client.websocket_connect("/ws", headers=WS_HEADERS) as socket,
+    ):
+        socket_auth(socket, "workbench")
+
+        def say(text, **params):
+            turn = client.post(
+                "/api/v1/chat/turns", headers=HTTP_HEADERS, json={"message": text, **params}
+            )
+            assert turn.status_code == 202
+            assert receive(socket, "avatar.state_changed")["state"] == "thinking"
+            assert receive(socket, "avatar.state_changed")["state"] == "speaking"
+            receive(socket, "chat.delta")
+            done = receive(socket, "chat.done")
+            assert receive(socket, "avatar.state_changed")["state"] == "idle"
+            return done
+
+        def history(**params):
+            response = client.get("/api/v1/chat/messages", headers=HTTP_HEADERS, params=params)
+            assert response.status_code == 200
+            validate_api(response.json(), "ChatMessagesResponse")
+            return response.json()
+
+        say("Only the sample knows this")
+        client.post(f"{PACKS}/active", headers=HTTP_HEADERS, json={"pack_id": PRIVATE_ID})
+        receive(socket, "pack.switched")
+        assert history()["messages"] == []
+        assert say("Private question")["usage"] == {"input_tokens": 5, "output_tokens": 2}
+        assert "Keep it local." in prompts[-1][0]["content"]
+        assert "Keep it short." in prompts[-1][0]["content"]
+        assert prompts[-1][1:] == [
+            {"role": "user", "content": "Example question"},
+            {"role": "assistant", "content": "Example response"},
+            {"role": "user", "content": "Private question"},
+        ]
+        assert say("L0", mode_override="l0")["full_text"] == "Offline."
+        database.set_state("kill_switch_mode", "kill")
+        assert say("Quiet")["full_text"] == "Quiet mode."
+        database.set_state("kill_switch_mode", "normal")
+        assert say("One more")["full_text"] == "Limit reached."
+        page = history(limit=3)
+        older = history(limit=5, before_hlc=page["messages"][0]["updated_hlc"])
+        assert page["has_more"] and not older["has_more"]
+        all_rows = older["messages"] + page["messages"]
+        stamps = [row["updated_hlc"] for row in all_rows]
+        assert len(set(stamps)) == 8 and stamps == sorted(stamps)
+        assert all(row["character_id"] == PRIVATE_ID for row in all_rows)
+        sample = history(pack_id=SAMPLE_ID)
+        assert len(sample["messages"]) == 2 and sample["messages"][0]["content"].startswith("Only")
+        for limit in (0, 101):
+            assert (
+                client.get(
+                    "/api/v1/chat/messages", headers=HTTP_HEADERS, params={"limit": limit}
+                ).status_code
+                == 422
+            )
+
+
 @pytest.mark.parametrize(
     "relative",
     [
@@ -148,6 +244,49 @@ def test_safe_pack_path_rejects_unsafe_windows_paths(pack_repo, relative):
     root = (pack_repo / "user_data/characters" / PRIVATE_ID).resolve()
     with pytest.raises(ValueError, match="Invalid character pack path"):
         pack_file(root, relative)
+
+
+def test_switch_during_stream_keeps_partial_cancelled_reply_in_original_history(
+    settings, database, pack_repo, monkeypatch
+):
+    import asyncio
+    from dataclasses import replace
+
+    from backend.ai_runtime import proc
+
+    async def streaming(*_):
+        yield {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "agent_response",
+                "text_delta": "Partial reply",
+            },
+        }
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(proc, "agy_executable", lambda: "synthetic.exe")
+    monkeypatch.setattr(proc, "agy_events", streaming)
+    with (
+        build_client(replace(settings, llm_mode="live"), database, pack_repo) as client,
+        client.websocket_connect("/ws", headers=WS_HEADERS) as socket,
+    ):
+        socket_auth(socket, "workbench")
+        started = client.post("/api/v1/chat/turns", headers=HTTP_HEADERS, json={"message": "Hi"})
+        turn = started.json()["turn_id"]
+        assert receive(socket, "avatar.state_changed")["state"] == "thinking"
+        assert receive(socket, "avatar.state_changed")["state"] == "speaking"
+        assert receive(socket, "chat.delta")["delta"] == "Partial reply"
+        client.post(f"{PACKS}/active", headers=HTTP_HEADERS, json={"pack_id": PRIVATE_ID})
+        assert receive(socket, "pack.switched")["pack_id"] == PRIVATE_ID
+        assert receive(socket, "avatar.state_changed")["state"] == "idle"
+        cancelled = client.post(f"/api/v1/chat/turns/{turn}/cancel", headers=HTTP_HEADERS)
+        assert cancelled.json()["status"] == "cancelled"
+        done = receive(socket, "chat.done")
+        assert done["status"] == "cancelled" and done["full_text"] == "Partial reply"
+        history = "/api/v1/chat/messages"
+        assert not client.get(history, headers=HTTP_HEADERS).json()["messages"]
+        original = client.get(history, headers=HTTP_HEADERS, params={"pack_id": SAMPLE_ID})
+        assert [r["content"] for r in original.json()["messages"]] == ["Hi", "Partial reply"]
 
 
 def test_safe_pack_path_rejects_a_linked_directory(pack_repo):

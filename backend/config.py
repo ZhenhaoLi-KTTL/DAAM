@@ -1,4 +1,4 @@
-"""Configuration shared by the M0 launcher and its local interfaces."""
+"""Process configuration shared by the launcher and local runtime."""
 
 import os
 import re
@@ -11,6 +11,23 @@ LOOPBACK = "127.0.0.1"
 PROTOCOL_VERSION = "m0-v1"
 TOKEN_PATTERN = r"^[0-9a-f]{64}$"
 LlmMode = Literal["mock", "replay", "live"]
+
+
+@dataclass(frozen=True, slots=True)
+class DailyCap:
+    light: int = 20
+    planning: int = 3
+    heavy: int = 0
+
+    @classmethod
+    def parse(cls, value: str) -> "DailyCap":
+        limits = {}
+        for entry in value.split(","):
+            pair = re.fullmatch(r"(light|planning|heavy):([0-9]+)", entry.strip())
+            if pair is None or pair[1] in limits:
+                raise ValueError("Invalid DAAM_RUNTIME_DAILY_CAP")
+            limits[pair[1]] = int(pair[2])
+        return cls(**limits)
 
 
 def read_port(env: Mapping[str, str], name: str, default: int, *, minimum: int = 0) -> int:
@@ -31,6 +48,8 @@ class Settings:
     origins: tuple[str, ...]
     llm_mode: LlmMode
     safe_mode: bool = False
+    daily_cap: DailyCap = DailyCap()
+    keyring_backend: Literal["os", "memory"] = "os"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -57,4 +76,17 @@ class Settings:
         llm_mode = env.get("DAAM_LLM_MODE", "replay" if dev else "mock")
         if llm_mode not in ("mock", "replay", "live"):
             raise ValueError("DAAM_LLM_MODE must be mock, replay or live")
-        return cls(directory, token, port, origins, llm_mode, env.get("DAAM_SAFE_MODE") == "1")
+        keyring_backend = env.get("DAAM_KEYRING_BACKEND", "os")
+        if keyring_backend not in ("os", "memory"):
+            raise ValueError("DAAM_KEYRING_BACKEND must be os or memory")
+        cap = DailyCap.parse(env.get("DAAM_RUNTIME_DAILY_CAP", "light:20,planning:3,heavy:0"))
+        return cls(
+            directory,
+            token,
+            port,
+            origins,
+            llm_mode,
+            env.get("DAAM_SAFE_MODE") == "1",
+            cap,
+            keyring_backend,
+        )

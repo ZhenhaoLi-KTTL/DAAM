@@ -1,5 +1,26 @@
 # DAAM 后端
 
+## M1-S2 聊天与 AI 设置交接
+
+2026-12-08，Windows 11、Python 3.12.14。以提交 `3d3d78a` 为起点，后端已实现聊天、取消、分页、AI 配置与备用通道测试。前端接入以冻结的 [HTTP 契约](../docs/contracts/openapi.json) 和 [WebSocket 契约](../docs/contracts/ws_protocol.schema.json) 为准。
+
+### 工作台如何接入
+
+1. 工作台先完成 WS 鉴权，再向 `POST /api/v1/chat/turns` 提交消息。`202` 返回本轮归属的 `character_id`、用户及助手消息 ID 和起始提供方。三个窗口共享一个会话，同时提交的第二轮收到 `409`。WS 帧可能先于 HTTP 响应到达，前端应按 `turn_id` 关联，再按从零起算的 `seq` 追加文本。
+2. 正常顺序为 `thinking`、`speaking`、一个或多个 `chat.delta`、`chat.done`、`idle`。以 `chat.done.full_text` 和 `provider` 显示最终结果。首个文本片段发出前可以换提供方，换用备用通道或本地模板时，结束帧给出 `status=fallback` 和 `fallback_reason`。已经输出部分回答时遇到上游错误，保留该段文本并报告 `error`。主动取消返回 `cancelled`，已结束的轮次返回 `already_finished`，未知 ID 返回 `404`。[聊天服务](ai_runtime/chat.py)
+3. `GET /api/v1/chat/messages` 默认读取当前角色最近 40 条，按时间正序返回。有更早记录时，用本页首条的 `updated_hlc` 作为下一页的 `before_hlc`。切换角色后，已开始的轮次仍写入原角色，前端按受理时的角色归属更新聊天面板。助手消息与该次调用报告的用量一起提交后才通知窗口。健康接口和 WS 快照报告当前路由或最近一次聊天实际使用的提供方。[角色与聊天回归测试](tests/test_packs.py)
+4. AI 设置页用 `GET` 和 `PUT /api/v1/ai/config`。初始备用通道关闭，地址和模型留空，由用户指定服务。读取凭据状态使用 `openai_compat_api_key_configured`。保存表单时省略密钥字段会保留现有密钥，传 `null` 或空串会删除。普通运行由系统 keyring 按数据目录隔离保存。`DAAM_KEYRING_BACKEND=memory` 在当前应用实例内保存，供测试和工作树使用。`POST /api/v1/ai/test-fallback` 在 live 模式下允许先测试、再开启自动降级。探测只发送固定短句，返回状态和延迟，同样受安全模式、停用开关和日限约束。[凭据存储](core/secrets.py)
+
+### 路由、配额与运行条件
+
+- 延续开发默认 `replay`、生产默认 `mock`。回放夹具使用 M0 探针记录的答复，分成两个确定的测试片段。`mode_override=live` 仍服从进程的 `DAAM_LLM_MODE`。配置为 `live` 时，普通聊天先走 Antigravity，再尝试已启用且配置完整的 OpenAI 兼容服务。安全模式、`kill_switch_mode=kill` 或达到日限时使用当前角色包的 L0 文本。优先读取 YAML 中对应原因的模板，缺少 YAML 时读取清单里的 `l0_templates.offline_fallback`。模型上下文包含已校验的人设、风格、示例，以及该角色最近 12 条消息（含当前用户消息）。[适配器](ai_runtime/adapter.py) · [M0 探针记录](../scripts/README.md)
+- 日限默认 `light:20,planning:3,heavy:0`，可由 `DAAM_RUNTIME_DAILY_CAP` 覆盖。聊天和备用探测计入 `light`。以本机自然日汇总同档所有提供方，在 `BEGIN IMMEDIATE` 中预占一次调用，再启动外部请求。已发起的失败或取消尝试仍占一次，防止重试穿透日限。找不到可执行文件、缺少备用配置以及本地回复均不占额度。后续上报的 token 记回预占当天。备用 HTTP 关闭环境代理和重定向，每个尝试只发送一次请求。401、403、429 返回固定原因码。[配额账本](ai_runtime/quota.py) · [提供方解析](ai_runtime/providers.py)
+- Antigravity 沿用 M0 已通过订阅探针的官方接口，使用默认 40 秒期限（设置范围 5–120 秒），按项目的日常聊天路由指定 `gemini-4-neon-low`。每轮在数据目录的 `run` 下新建空目录，通过 stdin 提交一条 NDJSON 消息。关闭斜杠命令与技能展开，使用会话级严格工具权限。若收到工具调用事件则结束该通道。实际输入 token 由提供方上报。Windows 辅助进程在启动提供方之前进入自己的 Job Object。取消、超时或关闭后，它持有的最后一个 Job 句柄关闭，后代进程一并退出。stdout 与 stderr 独立排空，避免子进程因管道写满卡住。[进程实现](ai_runtime/proc.py) · [模型路由决策](../docs/daam_ai_model_strategy.md) · [Google 无头协议](https://antigravity.google/docs/cli/headless/) · [Microsoft Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+
+### 本次验证
+
+锁定环境下的 Ruff、80 项 pytest 和静态红线检查全部通过。红线检查扫描 39 个生产文件。Windows 合成提供方通过真实管道测试大输入、1 MiB stderr、取消、超时及父进程先退出时的后代回收。HTTP 模拟传输覆盖 SSE、JSON、401、403、429、流中断和凭据回显。开发及生产来源各五轮的真实 launcher 启停测试通过。TypeScript、ESLint 和在临时副本运行的离线 Cargo 检查也通过。模型验证全程离线，本次变更与实际订阅、OS 凭据库的端到端联调仍待真机验收。[进程测试](tests/test_ai_proc.py) · [聊天与配置测试](tests/test_chat.py) · [启停测试](../scripts/test_m0_lifecycle.py)
+
 ## M1-S1 后端交接
 
 2026-12-07，Windows 11、Python 3.12。下列实现和验证对应 [M1-S1 冻结交接](../docs/contracts/m1_architecture_and_handoff.md)。下方 M0 记录保留当时的决定和验证结果。

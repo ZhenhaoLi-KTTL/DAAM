@@ -11,6 +11,7 @@ from uuid import uuid4
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
 
+from backend.ai_runtime.adapter import LLMProviderAdapter
 from backend.config import PROTOCOL_VERSION, TOKEN_PATTERN, Settings
 from backend.core.db import Database
 from backend.persona_memory.packs import CharacterPack
@@ -118,8 +119,11 @@ class Peer:
 
 
 class WindowConnections:
-    def __init__(self, settings: Settings, active_pack: CharacterPack | None):
+    def __init__(
+        self, settings: Settings, active_pack: CharacterPack | None, adapter: LLMProviderAdapter
+    ):
         self.settings = settings
+        self.adapter = adapter
         self.active_pack = active_pack
         self.avatar_state = "idle"
         self.active_bubble: dict | None = None
@@ -213,11 +217,11 @@ class WindowConnections:
                             "avatar_state": self.avatar_state,
                             "active_pack_id": self.active_pack_id,
                             "runtime_health": "green",
-                            "kill_switch_mode": "normal",
+                            "kill_switch_mode": self.adapter.kill_switch,
                             "llm_mode": self.settings.llm_mode,
                             "active_bubble": self.active_bubble,
                             "safe_mode": self.settings.safe_mode,
-                            "active_provider": "l0_template",
+                            "active_provider": self.adapter.active_provider,
                         }
                     )
                 elif isinstance(frame, PetInteract):
@@ -268,6 +272,14 @@ class WindowConnections:
             "previous_state": previous,
             "reason": reason,
         }
+
+    async def chat_event(self, pack: CharacterPack, state: str | None, frame: dict | None = None):
+        async with self._state_lock:
+            messages = [frame] if frame else []
+            if state and self.active_pack is pack:
+                avatar = self.set_avatar(state, "chat")
+                messages.insert(len(messages) if state == "idle" else 0, avatar)
+            await self.broadcast(*messages)
 
     def dismiss_bubble(self, reason: str) -> dict:
         assert self.active_bubble is not None

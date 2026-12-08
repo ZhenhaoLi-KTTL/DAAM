@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -13,8 +14,11 @@ from starlette.background import BackgroundTask
 from starlette.datastructures import Headers
 from starlette.responses import FileResponse, JSONResponse, Response
 
+from backend.ai_runtime.adapter import LLMProviderAdapter
+from backend.ai_runtime.chat import ChatService
 from backend.config import PROTOCOL_VERSION, Settings
 from backend.core.db import Database
+from backend.core.secrets import SecretsUnavailable
 from backend.persona_memory.packs import (
     IMAGE_TYPES,
     PACK_ID_PATTERN,
@@ -62,7 +66,6 @@ def create_app(
     *,
     repo_root: Path = REPO_ROOT,
 ) -> CORSMiddleware:
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     packs = discover_packs(repo_root)
     available = {pack.id: pack for pack in packs if pack.manifest is not None}
     stored_pack_id = database.get_state("active_pack_id")
@@ -70,7 +73,23 @@ def create_app(
     if active is None and available:
         active = next(iter(available.values()))
         database.set_state("active_pack_id", active.id)
-    windows = WindowConnections(settings, active)
+    adapter = LLMProviderAdapter(settings, database)
+    windows = WindowConnections(settings, active, adapter)
+    chat = ChatService(database, adapter, windows)
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        try:
+            yield
+        finally:
+            await chat.shutdown()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.include_router(chat.router())
+
+    @app.exception_handler(SecretsUnavailable)
+    async def keyring_unavailable(_request, _error):
+        return JSONResponse({"detail": "Credential store unavailable"}, status_code=503)
 
     @app.middleware("http")
     async def authenticate(request: Request, call_next):
@@ -97,6 +116,10 @@ def create_app(
             "status": "shutting_down" if windows.stopping else "ok",
             "protocol_version": PROTOCOL_VERSION,
             "llm_mode": settings.llm_mode,
+            "active_provider": adapter.active_provider,
+            "safe_mode": settings.safe_mode,
+            "kill_switch_mode": adapter.kill_switch,
+            "active_pack_id": windows.active_pack_id,
         }
 
     @app.get("/api/v1/packs")
@@ -145,6 +168,7 @@ def create_app(
 
     async def finish_shutdown(reason: ShutdownReason) -> None:
         try:
+            await chat.shutdown()
             await windows.close_all(reason)
         finally:
             request_exit()

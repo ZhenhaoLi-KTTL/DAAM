@@ -1,0 +1,3 @@
+{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"Lumen: "}}
+{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"One step at a time."}}
+{"event":"result","result":{"status":"SUCCESS","response":"Lumen: One step at a time."}}

@@ -53,6 +53,7 @@ class CharacterPack:
     manifest: dict | None = None
     templates: dict | None = None
     validation_error: str | None = None
+    persona: dict | None = None
 
     def summary(self, active_pack_id: str) -> dict:
         return {
@@ -168,5 +169,5 @@ def discover_packs(repo_root: Path = REPO_ROOT) -> list[CharacterPack]:
             packs.append(CharacterPack(pack_id, source, root, validation_error=str(error)))
         else:
             valid_ids.add(pack_id)
-            packs.append(CharacterPack(pack_id, source, root, manifest, templates))
+            packs.append(CharacterPack(pack_id, source, root, manifest, templates, persona=persona))
     return packs

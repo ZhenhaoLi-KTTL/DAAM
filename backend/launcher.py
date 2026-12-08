@@ -33,7 +33,7 @@ def run(settings: Settings) -> None:
             log_level="warning",
             ws="websockets-sansio",
             ws_max_size=64 * 1024,
-            lifespan="off",
+            lifespan="on",
             timeout_graceful_shutdown=1,
         )
         config.load()

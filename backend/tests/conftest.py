@@ -15,6 +15,8 @@ def settings(monkeypatch):
         monkeypatch.setenv("DAAM_DEV_MODE", "1")
         monkeypatch.setenv("DAAM_AUTH_TOKEN", "ab" * 32)
         monkeypatch.delenv("DAAM_LLM_MODE", raising=False)
+        monkeypatch.delenv("DAAM_RUNTIME_DAILY_CAP", raising=False)
+        monkeypatch.delenv("DAAM_SAFE_MODE", raising=False)
         yield Settings.from_env()
 
 
