@@ -25,7 +25,15 @@
 - [静态门禁](check_invariants.py) 检查 `apps/desktop/src` 内的 `//localhost` 字面量，只放行声明的白名单。WebSocket 检查会识别先构造带凭据的查询对象、再构造 WebSocket 的常见写法。Python 检查识别直接或别名导入的旁路进程 API、以字面量指定的受限动态导入，以及非字面量 `False` 的 `shell=`。前端查询检查按文件保守匹配，任意动态构造由运行期鉴权与协议规则继续约束。[门禁回归测试](test_check_invariants.py)
 - 按用户选定的托盘方案，气泡窗启动时隐藏，可由「显示/隐藏气泡窗」菜单项切换，三个应用窗口的关闭请求都会隐藏窗口。托盘退出负责应用关停。建窗失败时先尝试后端优雅退出。Tauri 2.13.0 会将 `setup` 回调返回的错误转成 panic，因此回调内先通过 Win32 错误框报告原因，再请求以退出码 `1` 退出。`windows-sys` 仍为锁定的 `0.61.2`，仅增加 `Win32_UI_WindowsAndMessaging`。父进程清除管道读句柄的继承位，后端子进程环境固定注入 `NO_PROXY=127.0.0.1,localhost,::1`，保证从 Explorer 启动也有契约规定的回环例外。[窗口与托盘](../apps/desktop/src-tauri/src/main.rs) · [子进程环境](../apps/desktop/src-tauri/src/runtime.rs) · [Win32 句柄](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-sethandleinformation) · [Win32 错误框](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messageboxw)
 
-离线 Ruff、pytest、静态门禁、Cargo test 和 `custom-protocol` 构建均通过。pytest 通过 37 项，静态门禁覆盖 25 个生产源文件。默认 Rust 测试通过 9 项，跳过 1 项 Windows Job Object 集成测试。使用 `DAAM_KEYRING_BACKEND=memory` 和 `DAAM_LLM_MODE=replay` 对 `custom-protocol` 运行全部 10 项测试后，确认后端连续十轮正常退出，额外一轮关闭 Job 也回收了全部子进程。复核 agy 提交 `940c964` 未发现新增 BLOCKER，TypeScript 和 ESLint 均通过。托盘菜单、Alt+F4 和启动弹窗本轮通过编译检查，交互桌面的点击与显示尚未复测。
+离线 Ruff、pytest、静态门禁、Cargo test 和 `custom-protocol` 构建均通过。pytest 通过 37 项，静态门禁覆盖 25 个生产源文件。默认 Rust 测试通过 9 项，跳过 1 项 Windows Job Object 集成测试。使用 `DAAM_KEYRING_BACKEND=memory` 和 `DAAM_LLM_MODE=replay` 对 `custom-protocol` 运行全部 10 项测试后，确认后端连续十轮正常退出，额外一轮关闭 Job 也回收了全部子进程。复核 agy 提交 `940c964` 未发现新增 BLOCKER，TypeScript 和 ESLint 均通过。
+
+### 2026-12-07 Windows 交互桌面复测
+
+用提交 `9b2cd91` 的 `custom-protocol` 调试构建和 `.tmp_run` 中的隔离数据运行。用户操作托盘和 Alt+F4，测试工具核对窗口和进程状态。
+
+- 托盘菜单可显示和隐藏气泡窗。对气泡窗和桌宠窗分别按 Alt+F4 后，只剩显示「已连接」的工作台。通过托盘恢复的气泡窗保留了原窗口句柄，仍显示「已连接」。桌宠窗在关闭后无托盘恢复入口，本次通过桌面窗口列表确认其从可见窗口中消失。
+- 将隔离 bootstrap 的 `data_dir` 设为纯空白后，系统显示「DAAM 启动失败」和 `bootstrap data_dir must be null or a non-blank path`。点 OK 后，失败实例的退出码为 `1`。
+- 用户通过托盘退出后，测试实例、Python 和 WebView2 子进程均已回收，测试使用的回环端口也停止监听。
 
 ## Day-1 初始验收命令原始输出
 
