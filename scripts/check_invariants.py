@@ -38,19 +38,11 @@ SOURCE_RULES = {
     "AUTOINCREMENT is forbidden": re.compile(r"\bAUTOINCREMENT\b", re.IGNORECASE),
     "pythonw.exe is forbidden": re.compile(r"\bpythonw\.exe\b", re.IGNORECASE),
 }
-LOCALHOST_URL = re.compile(
-    r"(?<![\w./:])(?:(?:https?|wss?):)?//localhost(?=[:/?!#'\"`\s]|$)", re.IGNORECASE
-)
+LOCALHOST_URL = re.compile(r"//localhost\b", re.IGNORECASE)
 LOCALHOST_CLIENT_HOST = re.compile(
     r"""\b(?:api|http|ws|websocket|backend)_?host(?:name)?\s*[:=]\s*['"`]localhost['"`]""",
     re.IGNORECASE,
 )
-CLIENT_TARGET = re.compile(
-    r"(?:\b(?:api|http|ws|websocket|backend)_?(?:base_?)?(?:url|host)"
-    r"|\bbase_?url|\b(?:fetch|WebSocket|axios(?:\.\w+)?)\s*\()",
-    re.IGNORECASE,
-)
-CLIENT_FILE = re.compile(r"(?:^|[-_.])(?:api|http|ws|websocket)(?:client|$|[-_.])", re.IGNORECASE)
 ALLOWLIST_ASSIGNMENT = re.compile(
     r"(?i)\b(?:no_proxy|(?:dev_?)?(?:cors_?)?"
     r"(?:allow(?:ed)?_?origins|origins_?allowlist|origin_?allowlist|cors_?allowlist))"
@@ -60,11 +52,14 @@ WS_TARGET = re.compile(
     r"\bwss?://|\bWebSocket\s*\(|\b(?:ws|websocket)_?(?:url|endpoint|uri|base)\w*",
     re.IGNORECASE,
 )
+WS_CONSTRUCTOR = re.compile(r"\bWebSocket\s*\(")
+QUERY_KEY = r"(?:token|auth|access_token|x-daam-token)"
 WS_QUERY = re.compile(
-    r"[?&](?:token|auth|access_token|x-daam-token)\s*="
-    r"""|(?:URLSearchParams|(?:searchParams|query_params)\.(?:set|append))"""
-    r"""\s*\(\s*['"]?(?:token|auth|access_token|x-daam-token)['"]?\b"""
-    r"""|URLSearchParams\s*\(\s*\{\s*['"]?(?:token|auth|access_token|x-daam-token)\b""",
+    rf"[?&]{QUERY_KEY}\s*="
+    rf"""|(?:URLSearchParams|(?:searchParams|query_params)\.(?:set|append))"""
+    rf"""\s*\(\s*['"]?{QUERY_KEY}\b['"]?"""
+    rf"""|(?P<params>URLSearchParams\s*\(\s*\{{\s*(?:[^{{}}]*?,\s*)?"""
+    rf"""['"]?{QUERY_KEY}['"]?\s*(?=[:,}}]))""",
     re.IGNORECASE,
 )
 WS_URL_VARIABLE = re.compile(
@@ -141,14 +136,45 @@ def python_findings(path, source):
     except SyntaxError as error:
         return [(error.lineno, f"cannot parse Python: {error.msg}")]
 
+    nodes = list(ast.walk(tree))
+    imports = {}
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.partition(".")[0]
+                imports[alias.asname or root] = alias.name if alias.asname else root
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            for alias in node.names:
+                imports[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+
+    def qualified_name(node):
+        if isinstance(node, ast.Name):
+            return imports.get(node.id, node.id)
+        if isinstance(node, ast.Attribute):
+            return f"{qualified_name(node.value)}.{node.attr}"
+        return ""
+
     findings = []
-    for node in ast.walk(tree):
+    for node in nodes:
+        modules = []
         if isinstance(node, ast.Import):
             modules = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom) and node.level == 0:
             modules = [node.module or ""]
-        else:
-            modules = []
+        elif isinstance(node, ast.Call):
+            name = qualified_name(node.func)
+            if name in {"os.system", "os.popen"} or name.startswith(
+                ("asyncio.create_subprocess_", "asyncio.subprocess.create_subprocess_")
+            ):
+                findings.append((node.lineno, f"use backend/ai_runtime/proc.py instead of {name}"))
+            if name in {"__import__", "builtins.__import__", "importlib.import_module"}:
+                module = (
+                    node.args[0]
+                    if node.args
+                    else next((arg.value for arg in node.keywords if arg.arg == "name"), None)
+                )
+                if isinstance(module, ast.Constant) and isinstance(module.value, str):
+                    modules = [module.value]
         for name in {module.partition(".")[0] for module in modules}:
             if name == "smtplib":
                 findings.append((node.lineno, "importing smtplib is forbidden"))
@@ -158,10 +184,9 @@ def python_findings(path, source):
         if (
             isinstance(node, ast.keyword)
             and node.arg == "shell"
-            and isinstance(node.value, ast.Constant)
-            and node.value.value is True
+            and not (isinstance(node.value, ast.Constant) and node.value.value is False)
         ):
-            findings.append((node.lineno, "shell=True is forbidden"))
+            findings.append((node.lineno, "shell= must be the literal False"))
     return findings
 
 
@@ -182,29 +207,19 @@ def source_findings(path, source):
         )
 
     frontend = path.is_relative_to(FRONTEND)
-    client_file = frontend and any(
-        CLIENT_FILE.search(part) for part in path.relative_to(FRONTEND).parts
-    )
     if frontend:
         exemptions = list(ALLOWLIST_ASSIGNMENT.finditer(code))
         for match in LOCALHOST_URL.finditer(code):
             position = match.start()
             if any(exemption.start() <= position < exemption.end() for exemption in exemptions):
                 continue
-            line_start = code.rfind("\n", 0, position) + 1
-            prefix = code[line_start:position]
-            if not prefix.strip(" \t'\"`"):
-                previous = code[code.rfind("\n", 0, max(0, line_start - 1)) + 1 : line_start]
-                if previous.rstrip().endswith(("=", "(", ":")):
-                    prefix = previous + prefix
-            if client_file or CLIENT_TARGET.search(prefix) or match[0].lower().startswith("ws"):
-                line_no = code.count("\n", 0, position) + 1
-                findings.append((line_no, "use 127.0.0.1 in frontend API/WS client URLs"))
+            line_no = code.count("\n", 0, position) + 1
+            findings.append((line_no, "use 127.0.0.1 in frontend API/WS client URLs"))
         for match in LOCALHOST_CLIENT_HOST.finditer(code):
             line_no = code.count("\n", 0, match.start()) + 1
             findings.append((line_no, "use 127.0.0.1 in frontend API/WS client URLs"))
 
-    # Support inline literals and expressions continued across a line break.
+    # A frontend query object can feed a WebSocket through later URL assignments.
     ws_variables = set(WS_URL_VARIABLE.findall(code))
     for query in WS_QUERY.finditer(code):
         start = max(code.rfind(";", 0, query.start()), code.rfind("\n\n", 0, query.start()))
@@ -212,7 +227,10 @@ def source_findings(path, source):
         receiver = re.search(r"\b(\w+)\.$", context)
         ws_variable = receiver and receiver[1] in ws_variables
         http_literal = re.search(r"https?://[^\s'\"`]*$", context, re.I)
-        if ws_variable or (WS_TARGET.search(context) and not http_literal):
+        forward_query = frontend and query.group("params") and WS_CONSTRUCTOR.search(
+            code, query.end()
+        )
+        if forward_query or ws_variable or (WS_TARGET.search(context) and not http_literal):
             line_no = code.count("\n", 0, query.start()) + 1
             findings.append((line_no, "WebSocket URL query credentials are forbidden"))
     return sorted(set(findings))

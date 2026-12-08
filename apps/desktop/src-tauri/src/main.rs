@@ -13,6 +13,7 @@ use tauri::webview::NewWindowResponse;
 use tauri::{
     Manager, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_SETFOREGROUND};
 
 use bootstrap::Settings;
 use runtime::{Backend, RuntimeConfig};
@@ -42,6 +43,18 @@ fn show_workbench(app: &tauri::AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+fn toggle_bubble(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(WINDOW_LABELS[1]) {
+        if window.is_visible()? {
+            window.hide()?;
+        } else {
+            window.unminimize()?;
+            window.show()?;
+        }
+    }
+    Ok(())
 }
 
 fn setup_windows(app: &tauri::App, settings: &Settings) -> tauri::Result<()> {
@@ -75,13 +88,19 @@ fn setup_windows(app: &tauri::App, settings: &Settings) -> tauri::Result<()> {
     }
 
     let open = MenuItem::with_id(app, "open", "打开工作台", true, None::<&str>)?;
+    let bubble = MenuItem::with_id(app, "bubble", "显示/隐藏气泡窗", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 DAAM", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &bubble, &quit])?;
     let mut tray = TrayIconBuilder::new()
         .tooltip("DAAM")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_workbench(app),
+            "bubble" => {
+                if let Err(error) = toggle_bubble(app) {
+                    eprintln!("DAAM could not toggle the bubble window: {error}");
+                }
+            }
             "quit" => app.exit(0),
             _ => {}
         });
@@ -89,6 +108,30 @@ fn setup_windows(app: &tauri::App, settings: &Settings) -> tauri::Result<()> {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
+    Ok(())
+}
+
+fn stop_backend(app: &tauri::AppHandle) {
+    if let Some(runtime) = app.try_state::<Runtime>() {
+        let backend = runtime.lock().ok().and_then(|mut entry| entry.take());
+        if let Some(backend) = backend {
+            if let Err(error) = backend.stop() {
+                eprintln!("DAAM backend shutdown used Job Object cleanup: {error}");
+            }
+        }
+    }
+}
+
+fn start_backend_and_windows(
+    app: &tauri::App,
+    settings: &Settings,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let backend = Backend::start(settings)?;
+    app.manage(Runtime::new(Some(backend)));
+    if let Err(error) = setup_windows(app, settings) {
+        stop_backend(app.handle());
+        return Err(error.into());
+    }
     Ok(())
 }
 
@@ -117,14 +160,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     builder
         .invoke_handler(tauri::generate_handler![get_runtime_config])
         .setup(move |app| {
-            let backend = Backend::start(&settings)?;
-            app.manage(Runtime::new(Some(backend)));
-            setup_windows(app, &settings)?;
+            if let Err(error) = start_backend_and_windows(app, &settings) {
+                // Tauri panics on an error returned by this setup callback.
+                report_startup_error(error.as_ref());
+                app.handle().exit(1);
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == WINDOW_LABELS[2] {
+                if WINDOW_LABELS.contains(&window.label()) {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -133,22 +178,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .build(context)?
         .run(|app, event| {
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-                if let Some(runtime) = app.try_state::<Runtime>() {
-                    let backend = runtime.lock().ok().and_then(|mut entry| entry.take());
-                    if let Some(backend) = backend {
-                        if let Err(error) = backend.stop() {
-                            eprintln!("DAAM backend shutdown used Job Object cleanup: {error}");
-                        }
-                    }
-                }
+                stop_backend(app);
             }
         });
     Ok(())
 }
 
+fn report_startup_error(error: &dyn std::error::Error) {
+    eprintln!("DAAM startup failed: {error}");
+    let title: Vec<u16> = "DAAM 启动失败".encode_utf16().chain([0]).collect();
+    let message: Vec<u16> = error.to_string().encode_utf16().chain([0]).collect();
+    // Startup can fail before Tauri has a window to own the error dialog.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_ICONERROR | MB_SETFOREGROUND,
+        );
+    }
+}
+
 fn main() {
     if let Err(error) = run() {
-        eprintln!("DAAM startup failed: {error}");
+        report_startup_error(error.as_ref());
         std::process::exit(1);
     }
 }

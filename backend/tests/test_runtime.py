@@ -222,3 +222,44 @@ def test_shutdown_notifies_all_authenticated_windows_once(transport):
             assert closed.value.code == 1001
         assert client.post("/internal/shutdown", json={}, headers=HTTP_HEADERS).status_code == 202
         assert exit_requests == [True]
+
+
+def test_shutdown_notifies_healthy_windows_when_one_peer_disconnected(settings):
+    exit_requests = []
+    failed_writes = []
+    app = create_app(settings, "daam-sample-lumen", lambda: exit_requests.append(True))
+
+    async def disconnect_during_shutdown(scope, receive, send):
+        if scope["type"] != "websocket" or (b"x-test-disconnect", b"1") not in scope["headers"]:
+            await app(scope, receive, send)
+            return
+
+        async def send_to_disconnected_peer(message):
+            if message["type"] == "websocket.send":
+                if json.loads(message["text"])["type"] == "system.shutdown":
+                    failed_writes.append(True)
+                    raise OSError("peer disconnected before the receive loop noticed")
+            await send(message)
+
+        await app(scope, receive, send_to_disconnected_peer)
+
+    with (
+        TestClient(disconnect_during_shutdown, base_url=f"http://{HOST}") as client,
+        client.websocket_connect("/ws", headers=WS_HEADERS) as pet,
+        client.websocket_connect("/ws", headers={**WS_HEADERS, "x-test-disconnect": "1"}) as bubble,
+        client.websocket_connect("/ws", headers=WS_HEADERS) as workbench,
+    ):
+        for role, websocket in (("pet", pet), ("bubble", bubble), ("workbench", workbench)):
+            websocket.send_json({"type": "auth", "token": TOKEN, "window": role})
+            assert websocket.receive_json()["type"] == "auth_ok"
+
+        response = client.post("/internal/shutdown", json={}, headers=HTTP_HEADERS)
+        assert response.status_code == 202
+        assert failed_writes == [True]
+        assert exit_requests == [True]
+        for websocket in (pet, workbench):
+            frame = websocket.receive_json()
+            assert (frame["type"], frame["reason"]) == ("system.shutdown", "app_exit")
+            with pytest.raises(WebSocketDisconnect) as closed:
+                websocket.receive_json()
+            assert closed.value.code == 1001

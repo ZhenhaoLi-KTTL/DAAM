@@ -9,7 +9,9 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    SetHandleInformation, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Security::Cryptography::{
     BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
 };
@@ -172,6 +174,7 @@ pub(crate) fn start(
     let (mut read, mut write) = (null_mut(), null_mut());
     check(unsafe { CreatePipe(&mut read, &mut write, &inherit, 0) })?;
     let (read, write) = (owned(read)?, owned(write)?);
+    check(unsafe { SetHandleInformation(read.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) })?;
     let jobs = [job.0.as_raw_handle()];
     let stdio = [
         stdin.as_raw_handle(),

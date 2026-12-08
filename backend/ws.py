@@ -1,6 +1,7 @@
 """Authenticated window connections and the M0 WebSocket messages."""
 
 import asyncio
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -99,16 +100,18 @@ class Peer:
                 return
             self.closed = True
             try:
-                if shutdown_reason and self.authenticated:
-                    await self.socket.send_json(
-                        {
-                            "type": "system.shutdown",
-                            "reason": shutdown_reason,
-                            "ts": timestamp(),
-                        }
-                    )
+                with suppress(OSError, RuntimeError, WebSocketDisconnect):
+                    if shutdown_reason and self.authenticated:
+                        await self.socket.send_json(
+                            {
+                                "type": "system.shutdown",
+                                "reason": shutdown_reason,
+                                "ts": timestamp(),
+                            }
+                        )
             finally:
-                await self.socket.close(code)
+                with suppress(OSError, RuntimeError, WebSocketDisconnect):
+                    await self.socket.close(code)
 
 
 class WindowConnections:
@@ -123,11 +126,11 @@ class WindowConnections:
             try:
                 async with asyncio.timeout(0.5):
                     await peer.close(1001, shutdown_reason=reason)
-            except (TimeoutError, OSError, WebSocketDisconnect):
+            except TimeoutError:
                 # Uvicorn closes any remaining transport as it exits.
                 pass
 
-        await asyncio.gather(*(close(peer) for peer in tuple(self.peers)))
+        await asyncio.gather(*(close(peer) for peer in tuple(self.peers)), return_exceptions=True)
 
     async def handle(self, socket: WebSocket) -> None:
         origins = socket.headers.getlist("origin")

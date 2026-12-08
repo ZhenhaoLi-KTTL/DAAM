@@ -59,6 +59,7 @@ impl Backend {
                     "DAAM_DEV_MODE",
                     OsStr::new(if settings.dev_mode { "1" } else { "0" }),
                 ),
+                ("NO_PROXY", OsStr::new("127.0.0.1,localhost,::1")),
             ],
         )?;
         let ready = await_ready(stdout)?;
