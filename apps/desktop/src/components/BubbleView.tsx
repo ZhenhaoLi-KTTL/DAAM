@@ -1,17 +1,60 @@
+import { useEffect, useRef } from 'react';
+import { openWorkbenchWindow, syncBubbleAnchor } from '../config/desktopIpc';
 import { DEFAULT_SAMPLE_PACK } from '../config/samplePack';
 import { useRuntimeStore } from '../store/runtimeStore';
 import { runtimeSession } from '../transport/client';
+import type { BubbleAction } from '../types/protocol';
 import { StatusBadge } from './StatusBadge';
+
+function actionButtonClass(style?: BubbleAction['style']): string {
+  if (style === 'danger') {
+    return 'rounded border border-rose-500/60 bg-rose-500/20 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/30 disabled:cursor-not-allowed disabled:opacity-45';
+  }
+  if (style === 'secondary') {
+    return 'rounded border border-slate-600 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-45';
+  }
+  return 'rounded border border-sky-500/60 bg-sky-500/20 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/30 disabled:cursor-not-allowed disabled:opacity-45';
+}
 
 export function BubbleView() {
   const phase = useRuntimeStore((s) => s.phase);
+  const sourceMode = useRuntimeStore((s) => s.sourceMode);
+  const windowRole = useRuntimeStore((s) => s.windowRole);
   const snapshot = useRuntimeStore((s) => s.snapshot);
+  const activeManifest = useRuntimeStore((s) => s.activeManifest);
   const lastFeedback = useRuntimeStore((s) => s.lastFeedback);
   const errorDetail = useRuntimeStore((s) => s.errorDetail);
+  const bubbleSyncSeq = useRuntimeStore((s) => s.bubbleSyncSeq);
 
+  const cardRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (windowRole !== 'bubble' || bubbleSyncSeq === 0) {
+      return;
+    }
+    const active = useRuntimeStore.getState().snapshot?.active_bubble ?? null;
+    if (!active) {
+      void syncBubbleAnchor({ visible: false });
+      return;
+    }
+
+    const frame = window.requestAnimationFrame(() => {
+      const el = cardRef.current;
+      const measuredHeight = el ? Math.ceil(el.scrollHeight + 8) : 140;
+      const height = Math.min(480, Math.max(120, measuredHeight));
+      void syncBubbleAnchor({ visible: true, width: 330, height });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+    };
+  }, [bubbleSyncSeq, windowRole]);
+
+  const manifest = activeManifest ?? DEFAULT_SAMPLE_PACK;
   const activeBubble = snapshot?.active_bubble ?? null;
   const fallbackText =
     errorDetail ??
+    manifest.l0_templates?.greeting ??
     DEFAULT_SAMPLE_PACK.l0_templates?.greeting ??
     '本地桌面助手已就绪，随时可以开始今天的工作。';
 
@@ -21,25 +64,48 @@ export function BubbleView() {
     phase === 'disconnected' ||
     phase === 'stopped';
 
+  const severityBadge =
+    activeBubble?.severity === 'warning'
+      ? '提示'
+      : activeBubble?.severity === 'reminder'
+        ? '提醒'
+        : activeBubble?.severity === 'proposal'
+          ? '建议'
+          : null;
+
   return (
     <main
+      ref={cardRef}
       data-testid="bubble-window-view"
-      className="flex min-h-[132px] w-full max-w-[330px] flex-col justify-between rounded-xl border p-3 shadow-lg"
+      className="flex min-h-[120px] w-full max-w-[330px] flex-col justify-between rounded-xl border p-3 shadow-lg"
       style={{
-        backgroundColor: DEFAULT_SAMPLE_PACK.theme.surface_color,
-        color: DEFAULT_SAMPLE_PACK.theme.text_color,
-        borderColor: DEFAULT_SAMPLE_PACK.theme.bubble_border_color,
+        backgroundColor: manifest.theme.surface_color,
+        color: manifest.theme.text_color,
+        borderColor: manifest.theme.bubble_border_color,
       }}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-sky-300">
-          {DEFAULT_SAMPLE_PACK.display_name}
-        </span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span
+            className="truncate text-xs font-semibold"
+            style={{ color: manifest.theme.accent_color }}
+          >
+            {manifest.display_name}
+          </span>
+          {severityBadge && (
+            <span className="shrink-0 rounded border border-slate-600/80 bg-slate-800/90 px-1.5 py-0.5 text-[10px] text-slate-300">
+              {severityBadge}
+            </span>
+          )}
+        </div>
         <StatusBadge phase={phase} compact />
       </div>
 
       <section className="my-2 space-y-1">
-        <p data-testid="bubble-message" className="text-xs leading-relaxed text-slate-100">
+        <p
+          data-testid="bubble-message"
+          className="break-words text-xs leading-relaxed text-slate-100"
+        >
           {activeBubble ? activeBubble.text : fallbackText}
         </p>
         {lastFeedback && (
@@ -62,7 +128,7 @@ export function BubbleView() {
               onClick={() =>
                 runtimeSession.sendBubbleAction(activeBubble.bubble_id, action.action_id)
               }
-              className="rounded border border-sky-500/60 bg-sky-500/20 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/30 disabled:cursor-not-allowed disabled:opacity-45"
+              className={actionButtonClass(action.style)}
             >
               {action.label}
             </button>
@@ -73,18 +139,28 @@ export function BubbleView() {
               type="button"
               disabled={phase !== 'connected'}
               onClick={() => runtimeSession.sendStateSyncRequest()}
-              className="rounded border border-sky-500/60 bg-sky-500/20 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/30 disabled:cursor-not-allowed disabled:opacity-45"
+              className={actionButtonClass('primary')}
             >
               同步状态
             </button>
-            <button
-              type="button"
-              disabled={phase !== 'connected'}
-              onClick={() => runtimeSession.sendBubbleAction('m0-preview', 'ack')}
-              className="rounded border border-slate-600 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              确认消息
-            </button>
+            {sourceMode === 'tauri' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void openWorkbenchWindow()}
+                  className={actionButtonClass('secondary')}
+                >
+                  打开工作台
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void syncBubbleAnchor({ visible: false })}
+                  className={actionButtonClass('secondary')}
+                >
+                  隐藏
+                </button>
+              </>
+            )}
           </>
         )}
         {canRetry && (

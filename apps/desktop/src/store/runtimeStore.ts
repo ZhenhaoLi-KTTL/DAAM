@@ -1,11 +1,14 @@
 import { create } from 'zustand';
 import type { RuntimeSourceMode } from '../config/runtimeConfig';
 import type {
+  CharacterPackManifest,
   HealthResponse,
+  PackSummary,
   ShutdownReason,
   StateSnapshot,
   WindowLabel,
   WindowRole,
+  WorkbenchRoute,
 } from '../types/protocol';
 
 export type ConnectionPhase =
@@ -47,6 +50,12 @@ export interface ShutdownInfo {
   ts: string;
 }
 
+export interface NavigationNotice {
+  route: WorkbenchRoute;
+  highlightId: string | null;
+  ts: string;
+}
+
 export interface ProtocolLogEntry {
   id: number;
   at: string;
@@ -69,6 +78,14 @@ interface RuntimeStoreState {
   shutdownInfo: ShutdownInfo | null;
   errorDetail: string | null;
   protocolLog: ProtocolLogEntry[];
+  packs: PackSummary[];
+  packsLoading: boolean;
+  packsError: string | null;
+  switchingPackId: string | null;
+  activeManifest: CharacterPackManifest | null;
+  activeWorkbenchRoute: WorkbenchRoute;
+  lastNavigation: NavigationNotice | null;
+  bubbleSyncSeq: number;
   resetForConnect: (meta?: {
     sourceMode: RuntimeSourceMode;
     windowLabel: WindowLabel;
@@ -85,6 +102,16 @@ interface RuntimeStoreState {
   setFeedback: (feedback: FeedbackBanner | null) => void;
   setShutdownInfo: (info: ShutdownInfo) => void;
   appendLog: (direction: ProtocolLogEntry['direction'], summary: string) => void;
+  setPacksLoading: (loading: boolean) => void;
+  setPacksData: (activePackId: string, packs: PackSummary[]) => void;
+  setPacksError: (error: string | null) => void;
+  setSwitchingPackId: (packId: string | null) => void;
+  applySwitchedPack: (activePackId: string, manifest: CharacterPackManifest) => void;
+  setWorkbenchRoute: (
+    route: WorkbenchRoute,
+    meta?: { highlightId?: string | null; ts?: string },
+  ) => void;
+  bumpBubbleSyncSeq: () => void;
 }
 
 let nextLogId = 1;
@@ -105,6 +132,14 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
   shutdownInfo: null,
   errorDetail: null,
   protocolLog: [],
+  packs: [],
+  packsLoading: false,
+  packsError: null,
+  switchingPackId: null,
+  activeManifest: null,
+  activeWorkbenchRoute: 'today',
+  lastNavigation: null,
+  bubbleSyncSeq: 0,
 
   resetForConnect: (meta) =>
     set((state) => ({
@@ -118,6 +153,8 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
       lastFeedback: null,
       shutdownInfo: null,
       errorDetail: null,
+      packsError: null,
+      switchingPackId: null,
     })),
 
   setPhase: (phase, errorDetail = null) =>
@@ -164,4 +201,56 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
         protocolLog: next.length > MAX_LOGS ? next.slice(next.length - MAX_LOGS) : next,
       };
     }),
+
+  setPacksLoading: (packsLoading) => set({ packsLoading }),
+
+  setPacksData: (activePackId, packs) =>
+    set((state) => {
+      const targetPackId = state.snapshot?.active_pack_id ?? activePackId;
+      const matched =
+        targetPackId === 'unavailable'
+          ? null
+          : (packs.find((pack) => pack.id === targetPackId && pack.valid && pack.manifest) ??
+            packs.find((pack) => pack.id === activePackId && pack.valid && pack.manifest) ??
+            packs.find((pack) => pack.is_active && pack.valid && pack.manifest) ??
+            null);
+      return {
+        packs,
+        packsError: null,
+        activeManifest: matched?.manifest ?? null,
+      };
+    }),
+
+  setPacksError: (packsError) => set({ packsError }),
+
+  setSwitchingPackId: (switchingPackId) => set({ switchingPackId }),
+
+  applySwitchedPack: (activePackId, manifest) =>
+    set((state) => ({
+      activeManifest: manifest,
+      packsError: null,
+      packs: state.packs.map((pack) => ({
+        ...pack,
+        is_active: pack.valid && pack.id === activePackId,
+        manifest: pack.id === activePackId ? manifest : pack.manifest,
+      })),
+      snapshot: state.snapshot ? { ...state.snapshot, active_pack_id: activePackId } : null,
+    })),
+
+  setWorkbenchRoute: (activeWorkbenchRoute, meta) =>
+    set((state) => ({
+      activeWorkbenchRoute,
+      lastNavigation: meta?.ts
+        ? {
+            route: activeWorkbenchRoute,
+            highlightId: meta.highlightId ?? null,
+            ts: meta.ts,
+          }
+        : state.lastNavigation,
+    })),
+
+  bumpBubbleSyncSeq: () =>
+    set((state) => ({
+      bubbleSyncSeq: state.bubbleSyncSeq + 1,
+    })),
 }));

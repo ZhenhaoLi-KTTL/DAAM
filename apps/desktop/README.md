@@ -150,3 +150,17 @@ L:\DAAM\apps\desktop\src-tauri\target\debug\daam-desktop.exe
 ### 脱敏证据目录（会话暂存，不入 Git）
 
 - 联调报告与 5 张 Chrome 脱敏截图存放于本会话 scratch 目录：`C:\Users\KTTL\.gemini\antigravity-cli\brain\2d41a22b-92d9-4058-bbef-235eed7a1e65\scratch\`（`chrome_e2e_report.json`、`chrome_pet.png`、`chrome_bubble.png`、`chrome_workbench.png`、`chrome_workbench_stopped.png`、`chrome_workbench_auth_failed.png`）。
+
+## M1-S1 前端接入与桌面联调（2026-12-07）
+
+基于 `10170ea` 后端与 Tauri 薄壳，完成 M1-S1 前端 IPC 与角色包 UI 接线（仅改动 `apps/desktop/src/**` 与本说明）：
+
+1. **Tauri 桌面 IPC 接线（[`desktopIpc.ts`](src/config/desktopIpc.ts)）**：
+   - 仅 `pet_window` 在拖动位移超过阈值后调用 `getCurrentWindow().startDragging()` 并发送 `pet.interact`（`drag_start` / `drag_end`），避开 Windows `tao::drag_window()` 立即返回和 `ReleaseCapture()` 合成 `pointercancel` 的误判；实际拖动结束且存在激活气泡时调用 `sync_bubble_anchor({ visible: true })` 同步位置。
+   - `bubble_window` 仅保留纯展示内容与动作按钮（零输入控件），收到 `state.snapshot` / `bubble.show` / `bubble.dismiss` 后按渲染高度夹紧 `[120, 480]`（宽 `330`）调用 `sync_bubble_anchor`，并发送 `bubble.action`（`bubble_id` + 服务端提供的 `action_id`）。
+   - `pet_window` 双击或点击「工作台」按钮发送 `double_click` 并调用 `open_workbench_window`，工作台监听 `workbench.navigate` 切至 `today` 标签，工作台「召回桌宠」按钮调用 `recall_pet_window`。
+2. **角色包清单、热切与 Blob 资源渲染**：
+   - `auth_ok` 后拉取 `GET /api/v1/packs`，[`PackSelector.tsx`](src/components/PackSelector.tsx) 仅允许切换 `valid === true` 角色包并展示无效项的 `validation_error`；`POST /api/v1/packs/active` 与 WS `pack.switched` 保持三窗清单、主题色与头像状态机同步。
+   - [`usePackAssetUrl.ts`](src/hooks/usePackAssetUrl.ts) 通过 `X-DAAM-Token` 请求 `/api/v1/packs/{pack_id}/assets/{asset_path}` 并转为 `Blob URL`（资源切换或卸载自动 `URL.revokeObjectURL`），[`AvatarCanvas.tsx`](src/components/AvatarCanvas.tsx) 支持 `css_sprite`（CSS `steps()` 分帧）与静图，资源缺失或加载失败自动回退至 `fallback_glyph`。
+3. **待用户交互桌面 (`WinSta0\Default`) 实机确认项**：
+   - 代理运行在受限桌面会话无法直接观测真实混合 DPI 显示器与原生窗口焦点切换；请在执行 `pnpm build` 与 `cargo build --features custom-protocol` 后，于交互桌面运行 `daam-desktop.exe`（使用隔离 `DAAM_BOOTSTRAP_PATH`、`DAAM_DATA_DIR`、`DAAM_KEYRING_BACKEND=memory`、`DAAM_LLM_MODE=replay`），实测：① 混合 DPI 跨屏拖放桌宠后气泡贴靠位置；② `bubble.show` 弹出时不抢占前台编辑框输入焦点；③ 托盘「召回桌宠」与工作台「召回桌宠」居中及可见气泡重定位；④ 三窗切换角色包同步效果。

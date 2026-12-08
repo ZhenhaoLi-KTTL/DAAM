@@ -7,6 +7,9 @@ export type AvatarState =
 export type HealthStatus = 'green' | 'yellow' | 'red';
 export type KillSwitchMode = 'normal' | 'dnd' | 'kill';
 export type LlmMode = 'mock' | 'replay' | 'live';
+export type ProviderKind = 'antigravity' | 'openai_compat' | 'l0_template' | 'mock' | 'replay';
+export type WorkbenchRoute = 'today' | 'calendar' | 'proposals' | 'profile' | 'quota' | 'health';
+export type PetInteractAction = 'poke' | 'click' | 'double_click' | 'drag_start' | 'drag_end';
 export type ShutdownReason = 'app_exit' | 'restart' | 'panic';
 
 export interface RuntimeConfig {
@@ -46,6 +49,8 @@ export interface StateSnapshot {
   kill_switch_mode: KillSwitchMode;
   llm_mode: LlmMode;
   active_bubble: BubblePayload | null;
+  safe_mode?: boolean;
+  active_provider?: ProviderKind;
 }
 
 export type ClientMessage =
@@ -55,7 +60,7 @@ export type ClientMessage =
   | { type: 'state.sync_request'; request_id?: string }
   | {
       type: 'pet.interact';
-      action: 'poke' | 'click' | 'double_click' | 'drag_start' | 'drag_end';
+      action: PetInteractAction;
       request_id?: string;
     }
   | { type: 'bubble.action'; bubble_id: string; action_id: string; request_id?: string };
@@ -88,9 +93,46 @@ export type ServerMessage =
     }
   | {
       type: 'workbench.navigate';
-      route: 'today' | 'calendar' | 'proposals' | 'profile' | 'quota' | 'health';
+      route: WorkbenchRoute;
       ts: string;
       highlight_id?: string | null;
+    }
+  | {
+      type: 'pack.switched';
+      pack_id: string;
+      previous_pack_id?: string | null;
+      ts: string;
+    }
+  | {
+      type: 'chat.delta';
+      turn_id: string;
+      message_id: string;
+      delta: string;
+      seq: number;
+      provider: ProviderKind;
+      ts: string;
+    }
+  | {
+      type: 'chat.done';
+      turn_id: string;
+      message_id: string;
+      status: 'completed' | 'cancelled' | 'fallback' | 'error';
+      full_text: string;
+      provider: ProviderKind;
+      fallback_reason?: string | null;
+      usage?: {
+        input_tokens?: number | null;
+        output_tokens?: number | null;
+      } | null;
+      ts: string;
+    }
+  | {
+      type: 'today.updated';
+      entity: 'task' | 'time_block' | 'routine' | 'habit_ledger';
+      action: 'created' | 'updated' | 'deleted' | 'checked_in';
+      entity_id: string;
+      date?: string | null;
+      ts: string;
     }
   | {
       type: 'system.health_changed';
@@ -144,6 +186,27 @@ export interface CharacterPackManifest {
     reminder_default?: string;
     offline_fallback?: string;
   };
+}
+
+export interface PackSummary {
+  id: string;
+  source: 'sample' | 'user';
+  is_sample: boolean;
+  is_active: boolean;
+  valid: boolean;
+  validation_error: string | null;
+  manifest: CharacterPackManifest | null;
+}
+
+export interface PackListResponse {
+  active_pack_id: string;
+  packs: PackSummary[];
+}
+
+export interface SetActivePackResponse {
+  active_pack_id: string;
+  previous_pack_id: string;
+  manifest: CharacterPackManifest;
 }
 
 const LABEL_TO_ROLE: Record<WindowLabel, WindowRole> = {

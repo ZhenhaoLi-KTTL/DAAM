@@ -4,7 +4,14 @@ import {
   type ResolvedWindowRuntime,
 } from '../config/runtimeConfig';
 import { useRuntimeStore } from '../store/runtimeStore';
-import type { ClientMessage, HealthResponse, ServerMessage } from '../types/protocol';
+import type {
+  ClientMessage,
+  HealthResponse,
+  PackListResponse,
+  PetInteractAction,
+  ServerMessage,
+  SetActivePackResponse,
+} from '../types/protocol';
 
 const TOKEN_HEADER = 'X-DAAM-Token';
 
@@ -12,6 +19,7 @@ class RuntimeSession {
   private socket: WebSocket | null = null;
   private resolved: ResolvedWindowRuntime | null = null;
   private generation = 0;
+  private packsSeq = 0;
   private requestSeq = 1;
   private shutdownSeen = false;
   private shutdownTimer: number | null = null;
@@ -166,7 +174,7 @@ class RuntimeSession {
     );
   }
 
-  sendPetInteract(action: 'poke' | 'click' = 'poke'): void {
+  sendPetInteract(action: PetInteractAction = 'poke'): void {
     const requestId = `pet-${this.requestSeq++}`;
     this.sendFrame(
       { type: 'pet.interact', action, request_id: requestId },
@@ -174,7 +182,7 @@ class RuntimeSession {
     );
   }
 
-  sendBubbleAction(bubbleId = 'm0-placeholder', actionId = 'ack'): void {
+  sendBubbleAction(bubbleId: string, actionId: string): void {
     const requestId = `bubble-${this.requestSeq++}`;
     this.sendFrame(
       {
@@ -185,6 +193,178 @@ class RuntimeSession {
       },
       `-> bubble.action (${bubbleId}/${actionId}, ${requestId})`,
     );
+  }
+
+  async fetchPacks(): Promise<void> {
+    const runtime = this.resolved;
+    if (!runtime) {
+      return;
+    }
+    const gen = this.generation;
+    const seq = ++this.packsSeq;
+    const store = useRuntimeStore.getState();
+    store.setPacksLoading(true);
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/packs`, {
+        method: 'GET',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+        },
+      });
+      if (gen !== this.generation || seq !== this.packsSeq) {
+        return;
+      }
+      if (!response.ok) {
+        let detail = `HTTP ${response.status} 获取角色包清单失败`;
+        try {
+          const body = (await response.json()) as { detail?: string };
+          if (body && typeof body.detail === 'string') {
+            detail = `HTTP ${response.status}: ${body.detail}`;
+          }
+        } catch {
+          // Keep status message when error body is not JSON.
+        }
+        throw new Error(detail);
+      }
+
+      const parsed: unknown = await response.json();
+      if (gen !== this.generation || seq !== this.packsSeq) {
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('角色包清单响应不是有效 JSON 对象');
+      }
+      const candidate = parsed as Partial<PackListResponse>;
+      if (typeof candidate.active_pack_id !== 'string' || !Array.isArray(candidate.packs)) {
+        throw new Error('角色包清单字段缺失');
+      }
+
+      useRuntimeStore.getState().setPacksData(candidate.active_pack_id, candidate.packs);
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- GET /api/v1/packs (active=${candidate.active_pack_id}, count=${candidate.packs.length})`,
+        );
+    } catch (error) {
+      if (gen !== this.generation || seq !== this.packsSeq) {
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().setPacksError(message);
+      useRuntimeStore.getState().appendLog('http', `<- GET /api/v1/packs 失败: ${message}`);
+    } finally {
+      if (gen === this.generation && seq === this.packsSeq) {
+        useRuntimeStore.getState().setPacksLoading(false);
+      }
+    }
+  }
+
+  async switchActivePack(packId: string): Promise<boolean> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    if (!runtime) {
+      store.setPacksError('运行期配置尚未就绪，无法切换角色包。');
+      return false;
+    }
+
+    const gen = this.generation;
+    store.setSwitchingPackId(packId);
+    store.setPacksError(null);
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/packs/active`, {
+        method: 'POST',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ pack_id: packId }),
+      });
+      if (gen !== this.generation) {
+        return false;
+      }
+      if (!response.ok) {
+        let detail = `HTTP ${response.status} 切换角色包失败`;
+        try {
+          const body = (await response.json()) as { detail?: string };
+          if (body && typeof body.detail === 'string') {
+            detail = `HTTP ${response.status}: ${body.detail}`;
+          }
+        } catch {
+          // Keep status message when error body is not JSON.
+        }
+        throw new Error(detail);
+      }
+
+      const parsed: unknown = await response.json();
+      if (gen !== this.generation) {
+        return false;
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('切换角色包响应不是有效 JSON 对象');
+      }
+      const candidate = parsed as Partial<SetActivePackResponse>;
+      if (
+        typeof candidate.active_pack_id !== 'string' ||
+        !candidate.manifest ||
+        typeof candidate.manifest !== 'object'
+      ) {
+        throw new Error('切换角色包响应缺少 manifest');
+      }
+
+      this.packsSeq += 1;
+      useRuntimeStore.getState().applySwitchedPack(candidate.active_pack_id, candidate.manifest);
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- POST /api/v1/packs/active -> ${candidate.active_pack_id} (prev=${candidate.previous_pack_id ?? '-'})`,
+        );
+      return true;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return false;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().setPacksError(message);
+      useRuntimeStore.getState().setFeedback({
+        code: 'pack_switch_failed',
+        message,
+        ts: new Date().toISOString(),
+      });
+      useRuntimeStore.getState().appendLog('http', `<- POST /api/v1/packs/active 失败: ${message}`);
+      return false;
+    } finally {
+      if (gen === this.generation) {
+        useRuntimeStore.getState().setSwitchingPackId(null);
+      }
+    }
+  }
+
+  async fetchPackAssetBlob(packId: string, assetPath: string, signal?: AbortSignal): Promise<Blob> {
+    const runtime = this.resolved;
+    if (!runtime) {
+      throw new Error('运行期配置尚未就绪，无法读取角色资源');
+    }
+    const encodedPath = assetPath
+      .split('/')
+      .filter((segment) => segment.length > 0)
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+    const url = `${runtime.config.http_base_url}/api/v1/packs/${encodeURIComponent(packId)}/assets/${encodedPath}`;
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        [TOKEN_HEADER]: runtime.config.auth_token,
+      },
+      signal,
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} 无法读取角色素材 ${assetPath}`);
+    }
+    return await response.blob();
   }
 
   private async fetchHealth(gen: number, runtime: ResolvedWindowRuntime): Promise<boolean> {
@@ -413,6 +593,7 @@ class RuntimeSession {
         };
         socket.send(JSON.stringify(readyFrame));
         store.appendLog('ws-out', `-> window.ready (window=${runtime.windowRole})`);
+        void this.fetchPacks();
         break;
       }
       case 'state.snapshot': {
@@ -423,7 +604,18 @@ class RuntimeSession {
           kill_switch_mode: message.kill_switch_mode,
           llm_mode: message.llm_mode,
           active_bubble: message.active_bubble,
+          safe_mode: message.safe_mode,
+          active_provider: message.active_provider,
         });
+        const cachedPack = store.packs.find(
+          (pack) => pack.id === message.active_pack_id && pack.valid && pack.manifest,
+        );
+        if (cachedPack?.manifest) {
+          store.applySwitchedPack(message.active_pack_id, cachedPack.manifest);
+        } else if (message.active_pack_id === 'unavailable') {
+          useRuntimeStore.setState({ activeManifest: null });
+        }
+        store.bumpBubbleSyncSeq();
         store.appendLog(
           'ws-in',
           `<- state.snapshot (pack=${message.active_pack_id}, avatar=${message.avatar_state}, llm=${message.llm_mode})`,
@@ -432,17 +624,51 @@ class RuntimeSession {
       }
       case 'avatar.state_changed': {
         store.updateSnapshot((prev) => (prev ? { ...prev, avatar_state: message.state } : prev));
-        store.appendLog('ws-in', `<- avatar.state_changed (${message.state})`);
+        store.appendLog(
+          'ws-in',
+          `<- avatar.state_changed (${message.state}${message.reason ? `, ${message.reason}` : ''})`,
+        );
         break;
       }
       case 'bubble.show': {
         store.updateSnapshot((prev) => (prev ? { ...prev, active_bubble: message.bubble } : prev));
+        store.bumpBubbleSyncSeq();
         store.appendLog('ws-in', `<- bubble.show (${message.bubble.bubble_id})`);
         break;
       }
       case 'bubble.dismiss': {
-        store.updateSnapshot((prev) => (prev ? { ...prev, active_bubble: null } : prev));
+        store.updateSnapshot((prev) => {
+          if (!prev) {
+            return prev;
+          }
+          if (
+            message.bubble_id &&
+            prev.active_bubble &&
+            prev.active_bubble.bubble_id !== message.bubble_id
+          ) {
+            return prev;
+          }
+          return { ...prev, active_bubble: null };
+        });
+        store.bumpBubbleSyncSeq();
         store.appendLog('ws-in', '<- bubble.dismiss');
+        break;
+      }
+      case 'pack.switched': {
+        store.updateSnapshot((prev) =>
+          prev ? { ...prev, active_pack_id: message.pack_id } : prev,
+        );
+        const cachedPack = store.packs.find(
+          (pack) => pack.id === message.pack_id && pack.valid && pack.manifest,
+        );
+        if (cachedPack?.manifest) {
+          store.applySwitchedPack(message.pack_id, cachedPack.manifest);
+        }
+        store.appendLog(
+          'ws-in',
+          `<- pack.switched (${message.pack_id}, prev=${message.previous_pack_id ?? '-'})`,
+        );
+        void this.fetchPacks();
         break;
       }
       case 'system.health_changed': {
@@ -492,7 +718,23 @@ class RuntimeSession {
         break;
       }
       case 'workbench.navigate': {
+        store.setWorkbenchRoute(message.route, {
+          highlightId: message.highlight_id ?? null,
+          ts: message.ts,
+        });
         store.appendLog('ws-in', `<- workbench.navigate (${message.route})`);
+        break;
+      }
+      case 'chat.delta': {
+        store.appendLog('ws-in', `<- chat.delta (${message.turn_id}#${message.seq})`);
+        break;
+      }
+      case 'chat.done': {
+        store.appendLog('ws-in', `<- chat.done (${message.turn_id}, ${message.status})`);
+        break;
+      }
+      case 'today.updated': {
+        store.appendLog('ws-in', `<- today.updated (${message.entity}:${message.action})`);
         break;
       }
     }
