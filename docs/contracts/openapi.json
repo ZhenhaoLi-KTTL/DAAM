@@ -1,0 +1,2662 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "DAAM Local Runtime API",
+    "version": "m1-v1",
+    "description": "Local loopback HTTP API for the DAAM M0/M1 desktop shell and workbench. Superseding operational invariants remain governed by AGENTS.md.",
+    "x-contract-status": "frozen-m1",
+    "x-precedence": "AGENTS.md"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:{port}",
+      "description": "Loopback FastAPI runtime bound exclusively to 127.0.0.1",
+      "variables": {
+        "port": {
+          "default": "18765"
+        }
+      }
+    }
+  ],
+  "security": [
+    {
+      "DaamTokenAuth": []
+    }
+  ],
+  "x-cors-policy": {
+    "middleware_registration_order": "last",
+    "rule": "CORSMiddleware MUST be registered last so 401/403/409/422/500 responses preserve CORS headers; OPTIONS preflight bypasses token auth.",
+    "allow_methods": [
+      "GET",
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE",
+      "OPTIONS"
+    ],
+    "allow_headers": [
+      "X-DAAM-Token",
+      "Content-Type"
+    ],
+    "allowed_origins_prod": [
+      "http://tauri.localhost",
+      "https://tauri.localhost"
+    ],
+    "allowed_origins_dev": [
+      "http://tauri.localhost",
+      "https://tauri.localhost",
+      "http://127.0.0.1:<DAAM_VITE_PORT|5173>",
+      "http://localhost:<DAAM_VITE_PORT|5173>"
+    ]
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Get backend runtime health and active mode",
+        "tags": ["System"],
+        "responses": {
+          "200": {
+            "description": "Runtime health summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          }
+        }
+      }
+    },
+    "/internal/shutdown": {
+      "post": {
+        "operationId": "requestInternalShutdown",
+        "summary": "Trigger graceful backend shutdown and WAL checkpoint",
+        "tags": ["System"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShutdownRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Shutdown accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShutdownResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/system/status": {
+      "get": {
+        "operationId": "getSystemStatus",
+        "summary": "Get full M1 runtime diagnostics, quota counters, and plain-Chinese issue cards",
+        "tags": ["System"],
+        "responses": {
+          "200": {
+            "description": "Detailed runtime status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemStatusResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          }
+        }
+      }
+    },
+    "/api/v1/system/kill-switch": {
+      "put": {
+        "operationId": "setKillSwitchMode",
+        "summary": "Switch runtime kill-switch mode (normal, dnd, kill)",
+        "tags": ["System"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KillSwitchUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated kill-switch state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KillSwitchUpdateResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/packs": {
+      "get": {
+        "operationId": "listCharacterPacks",
+        "summary": "List available sample and user character packs",
+        "tags": ["CharacterPacks"],
+        "responses": {
+          "200": {
+            "description": "Discovered packs and active pack id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          }
+        }
+      }
+    },
+    "/api/v1/packs/active": {
+      "post": {
+        "operationId": "setActiveCharacterPack",
+        "summary": "Switch the active character pack and broadcast pack.switched over WS",
+        "tags": ["CharacterPacks"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetActivePackRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Active pack updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetActivePackResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/packs/{pack_id}/assets/{asset_path}": {
+      "get": {
+        "operationId": "getCharacterPackAsset",
+        "summary": "Fetch an authenticated character pack sprite or image asset",
+        "description": "Clients MUST fetch via X-DAAM-Token header and convert the response to an in-memory Blob URL. Query-string tokens are forbidden.",
+        "tags": ["CharacterPacks"],
+        "parameters": [
+          {
+            "name": "pack_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+            }
+          },
+          {
+            "name": "asset_path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^(?!/)(?!.*\\.\\.)[A-Za-z0-9._/-]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Binary image asset with Cache-Control: no-store",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/messages": {
+      "get": {
+        "operationId": "listChatMessages",
+        "summary": "List character-isolated chat history",
+        "tags": ["Chat"],
+        "parameters": [
+          {
+            "name": "pack_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 40
+            }
+          },
+          {
+            "name": "before_hlc",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Character chat messages ordered chronologically",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatMessagesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/turns": {
+      "post": {
+        "operationId": "createChatTurn",
+        "summary": "Start an asynchronous companion chat turn (streamed via WS chat.delta / chat.done)",
+        "tags": ["Chat"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatTurnCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Chat turn accepted for streaming generation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatTurnAccepted"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/chat/turns/{turn_id}/cancel": {
+      "post": {
+        "operationId": "cancelChatTurn",
+        "summary": "Cancel an in-flight chat turn",
+        "tags": ["Chat"],
+        "parameters": [
+          {
+            "name": "turn_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Turn cancellation status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatTurnCancelResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/ai/config": {
+      "get": {
+        "operationId": "getAiConfig",
+        "summary": "Get runtime AI provider configuration and daily usage counters (secrets omitted)",
+        "tags": ["AI"],
+        "responses": {
+          "200": {
+            "description": "Sanitized AI configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiConfigResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          }
+        }
+      },
+      "put": {
+        "operationId": "updateAiConfig",
+        "summary": "Update OpenAI-compatible fallback config and keyring API key",
+        "tags": ["AI"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiConfigUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated sanitized AI configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiConfigResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/ai/test-fallback": {
+      "post": {
+        "operationId": "testOpenAiCompatFallback",
+        "summary": "Probe the configured OpenAI-compatible fallback endpoint",
+        "tags": ["AI"],
+        "responses": {
+          "200": {
+            "description": "Connectivity and auth probe result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestFallbackResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          }
+        }
+      }
+    },
+    "/api/v1/today": {
+      "get": {
+        "operationId": "getTodayOverview",
+        "summary": "Get local tasks, time blocks, and routine habit summary for a date",
+        "tags": ["Today"],
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Daily overview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodayOverviewResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/tasks": {
+      "get": {
+        "operationId": "listTasks",
+        "summary": "List active local tasks",
+        "tags": ["Today"],
+        "parameters": [
+          {
+            "name": "include_completed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createTask",
+        "summary": "Create a local task",
+        "tags": ["Today"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/tasks/{task_id}": {
+      "patch": {
+        "operationId": "updateTask",
+        "summary": "Update a local task",
+        "tags": ["Today"],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteTask",
+        "summary": "Soft-delete a local task",
+        "tags": ["Today"],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Soft-deleted task marker",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoftDeleteResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/time-blocks": {
+      "get": {
+        "operationId": "listTimeBlocks",
+        "summary": "List time blocks, optionally filtered by date",
+        "tags": ["Today"],
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Time block list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeBlockListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createTimeBlock",
+        "summary": "Create a local time block",
+        "tags": ["Today"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TimeBlockCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created time block",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeBlock"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/time-blocks/{block_id}": {
+      "patch": {
+        "operationId": "updateTimeBlock",
+        "summary": "Update a local time block",
+        "tags": ["Today"],
+        "parameters": [
+          {
+            "name": "block_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TimeBlockUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated time block",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeBlock"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteTimeBlock",
+        "summary": "Soft-delete a local time block",
+        "tags": ["Today"],
+        "parameters": [
+          {
+            "name": "block_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Soft-deleted time block marker",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoftDeleteResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/routines": {
+      "get": {
+        "operationId": "listRoutines",
+        "summary": "List configured habit routines",
+        "tags": ["Habits"],
+        "responses": {
+          "200": {
+            "description": "Routine list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutineListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createRoutine",
+        "summary": "Create a habit routine",
+        "tags": ["Habits"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutineCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created routine",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Routine"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/routines/{routine_id}": {
+      "patch": {
+        "operationId": "updateRoutine",
+        "summary": "Update a habit routine",
+        "tags": ["Habits"],
+        "parameters": [
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutineUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated routine",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Routine"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteRoutine",
+        "summary": "Soft-delete a habit routine",
+        "tags": ["Habits"],
+        "parameters": [
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Soft-deleted routine marker",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoftDeleteResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/habits/check-in": {
+      "post": {
+        "operationId": "recordHabitCheckIn",
+        "summary": "Record a deterministic-key habit check-in, grace shield, or skip",
+        "tags": ["Habits"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HabitCheckInRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recorded habit ledger entry and updated streak/shield summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HabitCheckInResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/habits/entries/{entry_id}": {
+      "delete": {
+        "operationId": "deleteHabitEntry",
+        "summary": "Soft-delete a habit ledger entry",
+        "tags": ["Habits"],
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Soft-deleted habit entry marker",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoftDeleteResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/ops/backups": {
+      "get": {
+        "operationId": "listBackups",
+        "summary": "List verified hot SQLite backups and retention policy (14 daily + 6 monthly)",
+        "tags": ["Ops"],
+        "responses": {
+          "200": {
+            "description": "Backup inventory and policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          }
+        }
+      }
+    },
+    "/api/v1/ops/backups/run": {
+      "post": {
+        "operationId": "runBackup",
+        "summary": "Execute sqlite3.backup(), verify PRAGMA quick_check, and prune expired backups",
+        "tags": ["Ops"],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunBackupRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Backup verification record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupRecord"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/ops/snapshot/export": {
+      "post": {
+        "operationId": "exportEncryptedSnapshot",
+        "summary": "Export an AES-256-GCM encrypted JSONL snapshot of sync-whitelisted tables",
+        "tags": ["Ops"],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnapshotExportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Snapshot export result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotExportResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/ops/snapshot/import": {
+      "post": {
+        "operationId": "importEncryptedSnapshot",
+        "summary": "Verify and HLC-LWW merge an encrypted JSONL snapshot",
+        "tags": ["Ops"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnapshotImportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Snapshot import / dry-run merge summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotImportResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          },
+          "409": {
+            "description": "Snapshot schema_ver is newer than this runtime (code: schema_version_too_new)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          }
+        }
+      }
+    },
+    "/api/v1/ops/diagnostics/export": {
+      "post": {
+        "operationId": "exportDiagnosticsBundle",
+        "summary": "Export a redacted local diagnostics zip bundle",
+        "tags": ["Ops"],
+        "responses": {
+          "200": {
+            "description": "Redacted diagnostics bundle summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosticsExportResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenOriginOrHost"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "DaamTokenAuth": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-DAAM-Token",
+        "description": "64 lowercase hex chars (32 random bytes) injected into the backend process environment."
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Malformed request or invalid path/key parameters",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing or invalid X-DAAM-Token",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "ForbiddenOriginOrHost": {
+        "description": "Host or Origin is outside the local loopback allowlist",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Requested resource was not found",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "State or version conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "ValidationFailed": {
+        "description": "Request body or query parameter validation failed",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["detail"],
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          }
+        }
+      },
+      "LlmMode": {
+        "type": "string",
+        "enum": ["mock", "replay", "live"]
+      },
+      "HealthStatus": {
+        "type": "string",
+        "enum": ["green", "yellow", "red"]
+      },
+      "KillSwitchMode": {
+        "type": "string",
+        "enum": ["normal", "dnd", "kill"]
+      },
+      "ProviderKind": {
+        "type": "string",
+        "enum": ["antigravity", "openai_compat", "l0_template", "mock", "replay"]
+      },
+      "AvatarState": {
+        "type": "string",
+        "enum": [
+          "idle",
+          "listening",
+          "thinking",
+          "speaking",
+          "happy",
+          "concerned",
+          "reminding",
+          "sleepy"
+        ]
+      },
+      "HealthResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status", "protocol_version", "llm_mode"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["ok", "shutting_down"]
+          },
+          "protocol_version": {
+            "type": "string",
+            "const": "m0-v1"
+          },
+          "llm_mode": {
+            "$ref": "#/components/schemas/LlmMode"
+          },
+          "safe_mode": {
+            "type": "boolean"
+          },
+          "kill_switch_mode": {
+            "$ref": "#/components/schemas/KillSwitchMode"
+          },
+          "active_pack_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "active_provider": {
+            "$ref": "#/components/schemas/ProviderKind"
+          }
+        }
+      },
+      "ShutdownRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": ["app_exit", "restart", "panic"],
+            "default": "app_exit"
+          }
+        }
+      },
+      "ShutdownResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["status"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "shutting_down"
+          }
+        }
+      },
+      "DailyCapSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["light", "planning", "heavy"],
+        "properties": {
+          "light": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "planning": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "heavy": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "DailyUsageSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["usage_date", "light_calls", "planning_calls", "heavy_calls", "input_tokens", "output_tokens"],
+        "properties": {
+          "usage_date": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+          },
+          "light_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "planning_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "heavy_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "input_tokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "output_tokens": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "SystemIssueCard": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "severity", "title", "what_happened", "impact", "recovery_action"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["info", "yellow", "red"]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "what_happened": {
+            "type": "string",
+            "minLength": 1
+          },
+          "impact": {
+            "type": "string",
+            "minLength": 1
+          },
+          "recovery_action": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "BackupRecord": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "backup_kind", "file_path", "size_bytes", "quick_check_ok", "db_user_version", "created_at"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "backup_kind": {
+            "type": "string",
+            "enum": ["daily", "monthly", "manual"]
+          },
+          "file_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "quick_check_ok": {
+            "type": "boolean"
+          },
+          "db_user_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SystemStatusResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "runtime_health",
+          "kill_switch_mode",
+          "safe_mode",
+          "llm_mode",
+          "active_provider",
+          "active_pack_id",
+          "device_id",
+          "db_user_version",
+          "disk_free_bytes",
+          "daily_cap",
+          "today_usage",
+          "last_backup",
+          "issues"
+        ],
+        "properties": {
+          "runtime_health": {
+            "$ref": "#/components/schemas/HealthStatus"
+          },
+          "kill_switch_mode": {
+            "$ref": "#/components/schemas/KillSwitchMode"
+          },
+          "safe_mode": {
+            "type": "boolean"
+          },
+          "llm_mode": {
+            "$ref": "#/components/schemas/LlmMode"
+          },
+          "active_provider": {
+            "$ref": "#/components/schemas/ProviderKind"
+          },
+          "active_pack_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "device_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "db_user_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "disk_free_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "daily_cap": {
+            "$ref": "#/components/schemas/DailyCapSummary"
+          },
+          "today_usage": {
+            "$ref": "#/components/schemas/DailyUsageSummary"
+          },
+          "last_backup": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BackupRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SystemIssueCard"
+            }
+          }
+        }
+      },
+      "KillSwitchUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mode"],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/KillSwitchMode"
+          }
+        }
+      },
+      "KillSwitchUpdateResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kill_switch_mode", "runtime_health", "updated_at"],
+        "properties": {
+          "kill_switch_mode": {
+            "$ref": "#/components/schemas/KillSwitchMode"
+          },
+          "runtime_health": {
+            "$ref": "#/components/schemas/HealthStatus"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AvatarStateAsset": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["asset", "frames", "fps", "loop", "fallback_glyph"],
+        "properties": {
+          "asset": {
+            "type": ["string", "null"]
+          },
+          "frames": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "fps": {
+            "type": "number",
+            "minimum": 0
+          },
+          "loop": {
+            "type": "boolean"
+          },
+          "fallback_glyph": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16
+          },
+          "caption": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "CharacterPackManifest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "id",
+          "name",
+          "display_name",
+          "version",
+          "author",
+          "license",
+          "is_sample",
+          "description",
+          "avatar",
+          "theme"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "const": 1
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+          },
+          "author": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "license": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "is_sample": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "avatar": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["renderer", "default_state", "window_size", "fsm_states"],
+            "properties": {
+              "renderer": {
+                "type": "string",
+                "enum": ["css_sprite", "static_image", "live2d"]
+              },
+              "default_state": {
+                "type": "string",
+                "const": "idle"
+              },
+              "window_size": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["width", "height"],
+                "properties": {
+                  "width": {
+                    "type": "integer",
+                    "minimum": 120,
+                    "maximum": 400
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 120,
+                    "maximum": 440
+                  }
+                }
+              },
+              "fsm_states": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "idle",
+                  "listening",
+                  "thinking",
+                  "speaking",
+                  "happy",
+                  "concerned",
+                  "reminding",
+                  "sleepy"
+                ],
+                "properties": {
+                  "idle": { "$ref": "#/components/schemas/AvatarStateAsset" },
+                  "listening": { "$ref": "#/components/schemas/AvatarStateAsset" },
+                  "thinking": { "$ref": "#/components/schemas/AvatarStateAsset" },
+                  "speaking": { "$ref": "#/components/schemas/AvatarStateAsset" },
+                  "happy": { "$ref": "#/components/schemas/AvatarStateAsset" },
+                  "concerned": { "$ref": "#/components/schemas/AvatarStateAsset" },
+                  "reminding": { "$ref": "#/components/schemas/AvatarStateAsset" },
+                  "sleepy": { "$ref": "#/components/schemas/AvatarStateAsset" }
+                }
+              }
+            }
+          },
+          "files": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "persona": { "type": ["string", "null"] },
+              "templates": { "type": ["string", "null"] },
+              "voice": { "type": ["string", "null"] },
+              "theme": { "type": ["string", "null"] }
+            }
+          },
+          "theme": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["accent_color", "surface_color", "text_color", "bubble_border_color"],
+            "properties": {
+              "accent_color": {
+                "type": "string",
+                "pattern": "^#[0-9A-Fa-f]{6}$"
+              },
+              "surface_color": {
+                "type": "string",
+                "pattern": "^#[0-9A-Fa-f]{6}$"
+              },
+              "text_color": {
+                "type": "string",
+                "pattern": "^#[0-9A-Fa-f]{6}$"
+              },
+              "bubble_border_color": {
+                "type": "string",
+                "pattern": "^#[0-9A-Fa-f]{6}$"
+              }
+            }
+          },
+          "l0_templates": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "greeting": { "type": "string", "minLength": 1 },
+              "poke": { "type": "string", "minLength": 1 },
+              "reminder_default": { "type": "string", "minLength": 1 },
+              "offline_fallback": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      },
+      "PackSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "source", "is_sample", "is_active", "valid"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "type": "string",
+            "enum": ["sample", "user"]
+          },
+          "is_sample": {
+            "type": "boolean"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "validation_error": {
+            "type": ["string", "null"]
+          },
+          "manifest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CharacterPackManifest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PackListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["active_pack_id", "packs"],
+        "properties": {
+          "active_pack_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "packs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PackSummary"
+            }
+          }
+        }
+      },
+      "SetActivePackRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pack_id"],
+        "properties": {
+          "pack_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+          }
+        }
+      },
+      "SetActivePackResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["active_pack_id", "previous_pack_id", "manifest"],
+        "properties": {
+          "active_pack_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "previous_pack_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/CharacterPackManifest"
+          }
+        }
+      },
+      "ChatMessage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "character_id",
+          "role",
+          "content",
+          "provider",
+          "llm_mode",
+          "created_at",
+          "updated_hlc",
+          "device_id",
+          "deleted_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "character_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "role": {
+            "type": "string",
+            "enum": ["user", "assistant", "system"]
+          },
+          "content": {
+            "type": "string"
+          },
+          "provider": {
+            "type": ["string", "null"]
+          },
+          "llm_mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LlmMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "input_tokens": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "output_tokens": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_hlc": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "deleted_at": {
+            "type": ["string", "null"]
+          }
+        }
+      },
+      "ChatMessagesResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["character_id", "messages", "has_more"],
+        "properties": {
+          "character_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatMessage"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ChatTurnCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["message"],
+        "properties": {
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mode_override": {
+            "type": "string",
+            "enum": ["auto", "l0", "live", "fallback"],
+            "default": "auto"
+          }
+        }
+      },
+      "ChatTurnAccepted": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "turn_id",
+          "character_id",
+          "user_message_id",
+          "assistant_message_id",
+          "provider",
+          "llm_mode"
+        ],
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "character_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "user_message_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "assistant_message_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ProviderKind"
+          },
+          "llm_mode": {
+            "$ref": "#/components/schemas/LlmMode"
+          }
+        }
+      },
+      "ChatTurnCancelResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["turn_id", "status"],
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": ["cancelled", "already_finished"]
+          }
+        }
+      },
+      "AiConfigResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "primary_provider",
+          "llm_mode",
+          "fallback_enabled",
+          "openai_compat_base_url",
+          "openai_compat_model",
+          "openai_compat_api_key_configured",
+          "agy_timeout_seconds",
+          "daily_cap",
+          "today_usage"
+        ],
+        "properties": {
+          "primary_provider": {
+            "type": "string",
+            "const": "antigravity"
+          },
+          "llm_mode": {
+            "$ref": "#/components/schemas/LlmMode"
+          },
+          "fallback_enabled": {
+            "type": "boolean"
+          },
+          "openai_compat_base_url": {
+            "type": "string"
+          },
+          "openai_compat_model": {
+            "type": "string"
+          },
+          "openai_compat_api_key_configured": {
+            "type": "boolean"
+          },
+          "agy_timeout_seconds": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 120
+          },
+          "daily_cap": {
+            "$ref": "#/components/schemas/DailyCapSummary"
+          },
+          "today_usage": {
+            "$ref": "#/components/schemas/DailyUsageSummary"
+          }
+        }
+      },
+      "AiConfigUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "fallback_enabled": {
+            "type": "boolean"
+          },
+          "openai_compat_base_url": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "openai_compat_model": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "openai_compat_api_key": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "description": "Write-only secret stored in OS keyring; pass null or empty string to delete."
+          },
+          "agy_timeout_seconds": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 120
+          }
+        }
+      },
+      "TestFallbackResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ok", "message"],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "latency_ms": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "model": {
+            "type": ["string", "null"]
+          },
+          "error_code": {
+            "type": ["string", "null"]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Task": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "notes",
+          "status",
+          "priority",
+          "due_date",
+          "estimated_minutes",
+          "created_at",
+          "completed_at",
+          "updated_hlc",
+          "device_id",
+          "deleted_at"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "notes": { "type": "string" },
+          "status": { "type": "string", "enum": ["todo", "doing", "done", "cancelled"] },
+          "priority": { "type": "integer", "minimum": 1, "maximum": 4 },
+          "due_date": { "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+          "estimated_minutes": { "type": ["integer", "null"], "minimum": 1, "maximum": 1440 },
+          "created_at": { "type": "string", "format": "date-time" },
+          "completed_at": { "type": ["string", "null"], "format": "date-time" },
+          "updated_hlc": { "type": "string" },
+          "device_id": { "type": "string" },
+          "deleted_at": { "type": ["string", "null"] }
+        }
+      },
+      "TaskListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tasks"],
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Task" }
+          }
+        }
+      },
+      "TaskCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "notes": { "type": "string", "maxLength": 4000, "default": "" },
+          "priority": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 },
+          "due_date": { "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+          "estimated_minutes": { "type": ["integer", "null"], "minimum": 1, "maximum": 1440 }
+        }
+      },
+      "TaskUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "notes": { "type": "string", "maxLength": 4000 },
+          "status": { "type": "string", "enum": ["todo", "doing", "done", "cancelled"] },
+          "priority": { "type": "integer", "minimum": 1, "maximum": 4 },
+          "due_date": { "type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+          "estimated_minutes": { "type": ["integer", "null"], "minimum": 1, "maximum": 1440 }
+        }
+      },
+      "TimeBlock": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "task_id",
+          "title",
+          "start_at",
+          "end_at",
+          "status",
+          "category",
+          "remote_event_id",
+          "last_synced_hash",
+          "updated_hlc",
+          "device_id",
+          "deleted_at"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "task_id": { "type": ["string", "null"] },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "start_at": { "type": "string", "format": "date-time" },
+          "end_at": { "type": "string", "format": "date-time" },
+          "status": { "type": "string", "enum": ["planned", "active", "done", "skipped"] },
+          "category": { "type": "string", "enum": ["work", "study", "fitness", "life"] },
+          "remote_event_id": { "type": ["string", "null"] },
+          "last_synced_hash": { "type": ["string", "null"] },
+          "updated_hlc": { "type": "string" },
+          "device_id": { "type": "string" },
+          "deleted_at": { "type": ["string", "null"] }
+        }
+      },
+      "TimeBlockListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["time_blocks"],
+        "properties": {
+          "time_blocks": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/TimeBlock" }
+          }
+        }
+      },
+      "TimeBlockCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "start_at", "end_at"],
+        "properties": {
+          "task_id": { "type": ["string", "null"] },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "start_at": { "type": "string", "format": "date-time" },
+          "end_at": { "type": "string", "format": "date-time" },
+          "category": { "type": "string", "enum": ["work", "study", "fitness", "life"], "default": "work" }
+        }
+      },
+      "TimeBlockUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "task_id": { "type": ["string", "null"] },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "start_at": { "type": "string", "format": "date-time" },
+          "end_at": { "type": "string", "format": "date-time" },
+          "status": { "type": "string", "enum": ["planned", "active", "done", "skipped"] },
+          "category": { "type": "string", "enum": ["work", "study", "fitness", "life"] }
+        }
+      },
+      "Routine": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "slug",
+          "title",
+          "category",
+          "target_unit",
+          "daily_target",
+          "weekly_shields_allowed",
+          "active",
+          "updated_hlc",
+          "device_id",
+          "deleted_at"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$" },
+          "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "category": { "type": "string", "enum": ["water", "fitness", "study", "custom"] },
+          "target_unit": { "type": "string", "minLength": 1, "maxLength": 24 },
+          "daily_target": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "weekly_shields_allowed": { "type": "integer", "minimum": 0, "maximum": 7 },
+          "active": { "type": "boolean" },
+          "updated_hlc": { "type": "string" },
+          "device_id": { "type": "string" },
+          "deleted_at": { "type": ["string", "null"] }
+        }
+      },
+      "RoutineListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["routines"],
+        "properties": {
+          "routines": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Routine" }
+          }
+        }
+      },
+      "RoutineCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["slug", "title", "category", "target_unit"],
+        "properties": {
+          "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$" },
+          "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "category": { "type": "string", "enum": ["water", "fitness", "study", "custom"] },
+          "target_unit": { "type": "string", "minLength": 1, "maxLength": 24 },
+          "daily_target": { "type": "integer", "minimum": 1, "maximum": 100, "default": 1 },
+          "weekly_shields_allowed": { "type": "integer", "minimum": 0, "maximum": 7, "default": 1 },
+          "active": { "type": "boolean", "default": true }
+        }
+      },
+      "RoutineUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "target_unit": { "type": "string", "minLength": 1, "maxLength": 24 },
+          "daily_target": { "type": "integer", "minimum": 1, "maximum": 100 },
+          "weekly_shields_allowed": { "type": "integer", "minimum": 0, "maximum": 7 },
+          "active": { "type": "boolean" }
+        }
+      },
+      "HabitLedgerEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "routine_id",
+          "entry_date",
+          "entry_type",
+          "value",
+          "note",
+          "recorded_at",
+          "updated_hlc",
+          "device_id",
+          "deleted_at"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "routine_id": { "type": "string", "minLength": 1 },
+          "entry_date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+          "entry_type": { "type": "string", "enum": ["check_in", "grace_shield", "skip"] },
+          "value": { "type": "integer", "minimum": 1 },
+          "note": { "type": "string" },
+          "recorded_at": { "type": "string", "format": "date-time" },
+          "updated_hlc": { "type": "string" },
+          "device_id": { "type": "string" },
+          "deleted_at": { "type": ["string", "null"] }
+        }
+      },
+      "RoutineTodaySummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "routine",
+          "today_total",
+          "completed_today",
+          "streak_days",
+          "weekly_shields_used",
+          "weekly_shields_remaining",
+          "entries"
+        ],
+        "properties": {
+          "routine": { "$ref": "#/components/schemas/Routine" },
+          "today_total": { "type": "integer", "minimum": 0 },
+          "completed_today": { "type": "boolean" },
+          "streak_days": { "type": "integer", "minimum": 0 },
+          "weekly_shields_used": { "type": "integer", "minimum": 0 },
+          "weekly_shields_remaining": { "type": "integer", "minimum": 0 },
+          "entries": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/HabitLedgerEntry" }
+          }
+        }
+      },
+      "TodayOverviewResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["date", "tasks", "time_blocks", "routines"],
+        "properties": {
+          "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+          "tasks": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Task" }
+          },
+          "time_blocks": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/TimeBlock" }
+          },
+          "routines": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/RoutineTodaySummary" }
+          }
+        }
+      },
+      "HabitCheckInRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["routine_id", "entry_date", "entry_type"],
+        "properties": {
+          "routine_id": { "type": "string", "minLength": 1 },
+          "entry_date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+          "entry_type": { "type": "string", "enum": ["check_in", "grace_shield", "skip"] },
+          "value": { "type": "integer", "minimum": 1, "maximum": 100, "default": 1 },
+          "note": { "type": "string", "maxLength": 500, "default": "" },
+          "client_key": {
+            "type": ["string", "null"],
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "description": "Optional deterministic suffix/idempotency key for multi-count habits."
+          }
+        }
+      },
+      "HabitCheckInResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entry",
+          "today_total",
+          "streak_days",
+          "weekly_shields_used",
+          "weekly_shields_remaining"
+        ],
+        "properties": {
+          "entry": { "$ref": "#/components/schemas/HabitLedgerEntry" },
+          "today_total": { "type": "integer", "minimum": 0 },
+          "streak_days": { "type": "integer", "minimum": 0 },
+          "weekly_shields_used": { "type": "integer", "minimum": 0 },
+          "weekly_shields_remaining": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "SoftDeleteResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "deleted_at"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "deleted_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "BackupListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["retention_policy", "backups"],
+        "properties": {
+          "retention_policy": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["daily_days", "monthly_months"],
+            "properties": {
+              "daily_days": { "type": "integer", "const": 14 },
+              "monthly_months": { "type": "integer", "const": 6 }
+            }
+          },
+          "backups": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/BackupRecord" }
+          }
+        }
+      },
+      "RunBackupRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["manual", "daily", "monthly"],
+            "default": "manual"
+          }
+        }
+      },
+      "SnapshotExportRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "key_mode": {
+            "type": "string",
+            "enum": ["master_key", "passphrase"],
+            "default": "master_key"
+          },
+          "passphrase": {
+            "type": ["string", "null"],
+            "minLength": 8,
+            "maxLength": 256
+          },
+          "output_path": {
+            "type": ["string", "null"],
+            "minLength": 1
+          }
+        }
+      },
+      "SnapshotExportResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "filename", "sha256", "schema_ver", "key_mode", "table_counts", "created_at"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "filename": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "schema_ver": { "type": "integer", "minimum": 1 },
+          "key_mode": { "type": "string", "enum": ["master_key", "passphrase"] },
+          "table_counts": {
+            "type": "object",
+            "additionalProperties": { "type": "integer", "minimum": 0 }
+          },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "SnapshotImportRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["input_path"],
+        "properties": {
+          "input_path": { "type": "string", "minLength": 1 },
+          "passphrase": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 },
+          "dry_run": { "type": "boolean", "default": false }
+        }
+      },
+      "SnapshotImportResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schema_ver", "dry_run", "applied_counts", "skipped_older_counts", "total_records"],
+        "properties": {
+          "schema_ver": { "type": "integer", "minimum": 1 },
+          "dry_run": { "type": "boolean" },
+          "applied_counts": {
+            "type": "object",
+            "additionalProperties": { "type": "integer", "minimum": 0 }
+          },
+          "skipped_older_counts": {
+            "type": "object",
+            "additionalProperties": { "type": "integer", "minimum": 0 }
+          },
+          "total_records": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "DiagnosticsExportResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "size_bytes", "included_files", "created_at"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "size_bytes": { "type": "integer", "minimum": 0 },
+          "included_files": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
+  }
+}

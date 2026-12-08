@@ -332,5 +332,101 @@
         }
       }
     }
+  },
+  "m1_desktop_extensions": {
+    "contract_version": "m1-v1",
+    "description": "Backward-compatible M1 desktop shell additions preserving all M0 runtime_ipc invariants.",
+    "additional_injected_env_vars": [
+      "DAAM_SAFE_MODE"
+    ],
+    "window_capabilities": {
+      "pet_window_only": [
+        "core:window:allow-start-dragging"
+      ],
+      "rule": "core:window:allow-start-dragging MUST be granted solely to pet_window; bubble_window and workbench_window MUST NOT receive window-dragging permissions."
+    },
+    "tauri_commands": {
+      "sync_bubble_anchor": {
+        "accessible_windows": [
+          "pet_window",
+          "bubble_window"
+        ],
+        "args_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "visible"
+          ],
+          "properties": {
+            "visible": {
+              "type": "boolean"
+            },
+            "width": {
+              "type": "number",
+              "minimum": 120,
+              "maximum": 600
+            },
+            "height": {
+              "type": "number",
+              "minimum": 80,
+              "maximum": 480
+            }
+          }
+        },
+        "behavior": "Computes LogicalPosition anchored beside pet_window, clamped inside the current monitor work area, and shows/hides bubble_window without stealing keyboard focus."
+      },
+      "open_workbench_window": {
+        "accessible_windows": [
+          "pet_window",
+          "bubble_window"
+        ],
+        "args_schema": {
+          "type": "object",
+          "additionalProperties": false
+        },
+        "behavior": "Unminimizes, shows, and focuses workbench_window."
+      },
+      "recall_pet_window": {
+        "accessible_windows": [
+          "workbench_window"
+        ],
+        "args_schema": {
+          "type": "object",
+          "additionalProperties": false
+        },
+        "behavior": "Re-centers pet_window inside the primary monitor work area, shows it without stealing focus from user text inputs if appropriate, and re-anchors bubble_window if visible; also triggered from the system tray."
+      }
+    },
+    "tauri_events": {
+      "daam://runtime-restarted": {
+        "payload_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reason"
+          ],
+          "properties": {
+            "reason": {
+              "type": "string",
+              "enum": [
+                "restart",
+                "safe_mode"
+              ]
+            }
+          }
+        },
+        "security_rule": "Event payloads MUST carry zero tokens, ports, or secrets; webviews re-invoke get_runtime_config and reconnect over 127.0.0.1."
+      }
+    },
+    "tray_menu_items": [
+      "open",
+      "bubble",
+      "recall_pet",
+      "restart_backend",
+      "safe_mode_restart",
+      "export_diagnostics",
+      "quit"
+    ],
+    "csp_m1_additions": "img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'none'"
   }
 }

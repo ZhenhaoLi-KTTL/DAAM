@@ -1,0 +1,214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://daam.local/contracts/pack_yaml.schema.json",
+  "title": "DAAM Character Pack Companion YAML Schemas (M1 Frozen)",
+  "description": "Draft 2020-12 schema validating parsed persona.yaml and templates.yaml companion files inside Character Packs.",
+  "x-contract-version": "m1-v1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/PersonaYaml"
+    },
+    {
+      "$ref": "#/$defs/TemplatesYaml"
+    }
+  ],
+  "$defs": {
+    "AvatarState": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "listening",
+        "thinking",
+        "speaking",
+        "happy",
+        "concerned",
+        "reminding",
+        "sleepy"
+      ]
+    },
+    "NonEmptyStringArray": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "FewShotExample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "user",
+        "assistant"
+      ],
+      "properties": {
+        "user": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "assistant": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "mood": {
+          "$ref": "#/$defs/AvatarState"
+        }
+      }
+    },
+    "PokeTemplate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "avatar_state": {
+          "$ref": "#/$defs/AvatarState"
+        }
+      }
+    },
+    "PersonaYaml": {
+      "title": "PersonaYaml",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "kind",
+        "character_id",
+        "system_prompt",
+        "style_rules",
+        "few_shot_examples",
+        "default_greeting"
+      ],
+      "properties": {
+        "schema_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "persona"
+        },
+        "character_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+        },
+        "system_prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "style_rules": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          }
+        },
+        "few_shot_examples": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/FewShotExample"
+          }
+        },
+        "default_greeting": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "safety_boundaries": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          }
+        }
+      }
+    },
+    "TemplatesYaml": {
+      "title": "TemplatesYaml",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "kind",
+        "poke",
+        "greeting",
+        "checkin_success",
+        "grace_shield_used",
+        "reminder_default",
+        "offline_fallback",
+        "daily_cap_reached",
+        "kill_switch_dnd"
+      ],
+      "properties": {
+        "schema_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "templates"
+        },
+        "poke": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/PokeTemplate"
+          }
+        },
+        "greeting": {
+          "$ref": "#/$defs/NonEmptyStringArray"
+        },
+        "checkin_success": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "default"
+          ],
+          "properties": {
+            "water": {
+              "$ref": "#/$defs/NonEmptyStringArray"
+            },
+            "fitness": {
+              "$ref": "#/$defs/NonEmptyStringArray"
+            },
+            "study": {
+              "$ref": "#/$defs/NonEmptyStringArray"
+            },
+            "default": {
+              "$ref": "#/$defs/NonEmptyStringArray"
+            }
+          }
+        },
+        "grace_shield_used": {
+          "$ref": "#/$defs/NonEmptyStringArray"
+        },
+        "reminder_default": {
+          "$ref": "#/$defs/NonEmptyStringArray"
+        },
+        "offline_fallback": {
+          "$ref": "#/$defs/NonEmptyStringArray"
+        },
+        "daily_cap_reached": {
+          "$ref": "#/$defs/NonEmptyStringArray"
+        },
+        "kill_switch_dnd": {
+          "$ref": "#/$defs/NonEmptyStringArray"
+        }
+      }
+    }
+  }
+}

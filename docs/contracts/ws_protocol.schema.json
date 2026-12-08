@@ -2,7 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://daam.local/contracts/ws_protocol.schema.json",
   "title": "DAAM WebSocket Protocol (M0 Frozen)",
-  "description": "Frozen M0 WebSocket handshake, security invariants, and three-window event schema.",
+  "description": "Frozen M0 WebSocket handshake, security invariants, and three-window event schema, with additive M1 server frame extensions.",
+  "x-daam-m1-extensions": "m1-v1",
   "x-daam-transport": {
     "url_template": "ws://127.0.0.1:<port>/ws",
     "query_token_forbidden": true,
@@ -91,6 +92,16 @@
         "mock",
         "replay",
         "live"
+      ]
+    },
+    "ProviderKind": {
+      "type": "string",
+      "enum": [
+        "antigravity",
+        "openai_compat",
+        "l0_template",
+        "mock",
+        "replay"
       ]
     },
     "BubbleAction": {
@@ -434,6 +445,12 @@
                 }
               ]
             },
+            "safe_mode": {
+              "type": "boolean"
+            },
+            "active_provider": {
+              "$ref": "#/$defs/ProviderKind"
+            },
             "ts": {
               "type": "string",
               "format": "date-time"
@@ -622,6 +639,209 @@
                 "restart",
                 "panic"
               ]
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        {
+          "title": "ServerChatDeltaFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "turn_id",
+            "message_id",
+            "delta",
+            "seq",
+            "provider",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "chat.delta"
+            },
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "delta": {
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderKind"
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        {
+          "title": "ServerChatDoneFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "turn_id",
+            "message_id",
+            "status",
+            "full_text",
+            "provider",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "chat.done"
+            },
+            "turn_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "cancelled",
+                "fallback",
+                "error"
+              ]
+            },
+            "full_text": {
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderKind"
+            },
+            "fallback_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "usage": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "input_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "output_tokens": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        {
+          "title": "ServerPackSwitchedFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "pack_id",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pack.switched"
+            },
+            "pack_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "previous_pack_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ts": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        {
+          "title": "ServerTodayUpdatedFrame",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "entity",
+            "action",
+            "entity_id",
+            "ts"
+          ],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "today.updated"
+            },
+            "entity": {
+              "type": "string",
+              "enum": [
+                "task",
+                "time_block",
+                "routine",
+                "habit_ledger"
+              ]
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "created",
+                "updated",
+                "deleted",
+                "checked_in"
+              ]
+            },
+            "entity_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "date": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
             },
             "ts": {
               "type": "string",

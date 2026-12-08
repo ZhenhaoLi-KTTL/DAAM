@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://daam.local/contracts/snapshot.schema.json",
+  "title": "DAAM Encrypted Snapshot Envelope (M1 Frozen)",
+  "description": "AES-256-GCM encrypted JSONL snapshot envelope and inner sync-record schema shared by M1 migration snapshots and M2b+ sync segments.",
+  "x-contract-version": "m1-v1",
+  "x-daam-sync-rules": {
+    "whitelisted_sync_tables": [
+      "tasks",
+      "time_blocks",
+      "routines",
+      "habit_ledger",
+      "shared_facts",
+      "character_chat_logs",
+      "goals",
+      "character_episodic_memory"
+    ],
+    "forbidden_local_only_tables": [
+      "app_state",
+      "daily_usage",
+      "backup_history",
+      "action_proposals",
+      "background_jobs",
+      "undo_log",
+      "sync_cursors",
+      "sync_outbox"
+    ],
+    "schema_ver_guard": "If envelope.schema_ver exceeds the current runtime schema_ver, import MUST abort with HTTP 409 (code: schema_version_too_new) without modifying local rows or advancing cursors.",
+    "lww_resolution": "Merge rows deterministically by comparing (updated_hlc, device_id) lexicographically; preserve deleted_at tombstones so deleted rows do not resurrect.",
+    "primary_key_rule": "All sync-whitelisted tables MUST use TEXT PRIMARY KEY (UUIDv7/ULID or deterministic business key); auto-incrementing integer keys are strictly forbidden."
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "schema_ver",
+    "device_id",
+    "filename",
+    "created_at",
+    "cipher",
+    "key_derivation",
+    "aad_format",
+    "nonce_b64",
+    "ciphertext_b64"
+  ],
+  "properties": {
+    "format": {
+      "type": "string",
+      "const": "daam.encrypted_snapshot.v1"
+    },
+    "schema_ver": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "device_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "filename": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^(?!/)(?!.*\\.\\.)[A-Za-z0-9._-]+$"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "cipher": {
+      "type": "string",
+      "const": "AES-256-GCM"
+    },
+    "key_derivation": {
+      "oneOf": [
+        {
+          "title": "MasterKeyDerivation",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method"
+          ],
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "master_key"
+            }
+          }
+        },
+        {
+          "title": "ScryptKeyDerivation",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method",
+            "salt_b64",
+            "n",
+            "r",
+            "p"
+          ],
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "scrypt"
+            },
+            "salt_b64": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9+/]{22}==$",
+              "description": "Base64-encoded 16-byte random salt."
+            },
+            "n": {
+              "type": "integer",
+              "minimum": 16384
+            },
+            "r": {
+              "type": "integer",
+              "minimum": 8
+            },
+            "p": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      ]
+    },
+    "aad_format": {
+      "type": "string",
+      "const": "daam:v1:<device_id>|<filename>|<schema_ver>"
+    },
+    "nonce_b64": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{16}$",
+      "description": "Base64-encoded 12-byte random AES-GCM nonce."
+    },
+    "ciphertext_b64": {
+      "type": "string",
+      "minLength": 24,
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+      "description": "Base64-encoded AES-256-GCM ciphertext with trailing 16-byte authentication tag over UTF-8 JSONL lines matching SnapshotJsonlRecord."
+    }
+  },
+  "$defs": {
+    "SnapshotJsonlRecord": {
+      "title": "SnapshotJsonlRecord",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "table",
+        "id",
+        "updated_hlc",
+        "device_id",
+        "deleted_at",
+        "row"
+      ],
+      "properties": {
+        "table": {
+          "type": "string",
+          "enum": [
+            "tasks",
+            "time_blocks",
+            "routines",
+            "habit_ledger",
+            "shared_facts",
+            "character_chat_logs",
+            "goals",
+            "character_episodic_memory"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "updated_hlc": {
+          "type": "string",
+          "pattern": "^[0-9]{13}-[0-9]{4}-[A-Za-z0-9_-]{1,64}$"
+        },
+        "device_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "deleted_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "row": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}
