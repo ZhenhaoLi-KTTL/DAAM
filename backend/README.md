@@ -1,5 +1,17 @@
 # DAAM 后端
 
+## M1-S4 运行状态、备份和快照交接
+
+2026-12-08，Windows 11、Python 3.12.14。M1-S4 在 `cec38e9` 的 schema 1 上实现冻结的系统和运维接口，复用已有 `backup_history`、`app_state`、SQLite 网关、`jsonschema` 和 `cryptography`。本节供 `agy` 接入工作台。 [HTTP 契约](../docs/contracts/openapi.json) · [运维路由](ops/routes.py)
+
+- 工作台打开时通过 `GET /api/v1/system/status` 读取状态、模型用量、最近一次仍存在的已验证备份和中文故障卡片。初次启动在后台验证或创建当日备份，界面可能先看到缺少备份，随后可刷新状态。 `PUT /api/v1/system/kill-switch` 接受 `normal`、`dnd` 或 `kill`。切入 `kill` 会取消正在生成的聊天并切到本地回复。后端先写入持久状态并结算取消，再发送 `system.health_changed`。三个窗口可根据该帧刷新状态。 [WebSocket 契约](../docs/contracts/ws_protocol.schema.json)
+- `POST /api/v1/ops/backups/run` 省略请求体时创建手动备份，也接受 `daily` 和 `monthly`。SQLite 在线备份会包含已提交的 WAL 数据。文件经只读 `quick_check` 验证后发布到 `DAAM_DATA_DIR/backups/`，随后写入备份账本。启动后台任务按本机日期复查当天已有备份，缺失或损坏时补做。保留边界按本机日期计算，超过 14 天的每日备份和超过 6 个日历月的月度备份可清理，手动备份由用户保留。清理文件失败时保留账本记录供后续重试。 [备份实现](ops/backups.py) · [SQLite 在线备份 API](https://sqlite.org/backup.html)
+- `POST /api/v1/ops/snapshot/export` 默认使用数据目录作用域内的 32 字节主密钥。随应用进程重启后仍要读取快照时使用 Windows 凭据库。此前测试内存 keyring 的 API 密钥只保存在应用实例内，本次改为按数据目录在同一进程内共享，使重新创建应用实例时能读取相同作用域的主密钥和 API 密钥。要迁移到另一台机器时使用 `key_mode: "passphrase"`，导出口令为 8–256 个字符。导出采用契约指定的 AES-256-GCM、随机 12 字节 nonce 和 AAD，scrypt 默认 `n=16384, r=8, p=1`，每次使用新生成的 16 字节盐。文件发布到 `DAAM_DATA_DIR/exports/`，可指定该目录下的文件名。已有文件需使用另一个名称。
+- `POST /api/v1/ops/snapshot/import` 接受导出目录下的文件名或本机常规文件的绝对路径，便于读取从别处复制来的快照。先比较 schema 版本，更高版本返回 `409` 和 `detail: "schema_version_too_new"`，鉴权数据或口令校验失败返回 `400`。导入支持的 scrypt 参数需满足冻结下限，并受 `n * r <= 1,048,576`、`n * r * p <= 2,097,152` 和 128 MiB 信封上限约束，以限制外部文件的内存与计算成本。 `dry_run: true` 在内存副本中执行相同 SQLite 约束，返回预计应用与跳过的记录数。实际导入只合并六张同步表，用 `(updated_hlc, device_id)` 决定胜负，在同一事务推进本机 HLC。成功后刷新工作台和聊天数据。 [快照契约](../docs/contracts/snapshot.schema.json) · [快照实现](ops/snapshot.py)
+- `POST /api/v1/ops/diagnostics/export` 将诊断 ZIP 写入 `DAAM_DATA_DIR/diagnostics/` 并返回路径。为防止 traceback 或自定义文本泄露凭据及私人内容，包内日志保留固定的运维事件、原始日志级别和遮盖标记。角色包摘要只提供来源、有效与激活标志。备份摘要去掉文件路径和 ID。诊断包不读取凭据值、MCP 运行发现文件或同步表正文。 [诊断实现](ops/diagnostics.py)
+
+锁定、离线的 Ruff、109 项 pytest 和红线检查通过。新增运维用例使用隔离的数据目录与内存 keyring，覆盖契约响应、WS 广播、聊天取消、每日备份重验、保留边界、两种加密方式、篡改和版本拒绝、预演、事务回滚和诊断脱敏。 [运维回归测试](tests/test_ops.py)
+
 ## M1-S3 今日日程与习惯账本交接
 
 2026-12-08，Windows 11、Python 3.12.14。后端在 M1-S2 前端提交 `35246cf` 上实现 Today、任务、时间块、例程和习惯账本。四张表及索引沿用 SQLite schema 1。所有写入和 HLC 分配都在 `Database.write()` 的同一事务内完成。Today 读取使用同一 SQLite 快照，避免日程与打卡数据来自不同提交。普通实体使用 UUIDv7，Python 3.12 的实现复用标准库随机字节并按 RFC 9562 排列版本与时间字段。[HTTP 契约](../docs/contracts/openapi.json) · [后端实现](today/service.py) · [RFC 9562 §5.7](https://www.rfc-editor.org/rfc/rfc9562.html#section-5.7)

@@ -117,7 +117,10 @@ class LLMProviderAdapter:
 
     @property
     def active_provider(self):
-        if self.settings.safe_mode or self.kill_switch == "kill":
+        return self.provider_for_mode(self.kill_switch)
+
+    def provider_for_mode(self, mode: str) -> str:
+        if self.settings.safe_mode or mode == "kill":
             return "l0_template"
         return self.last_provider
 

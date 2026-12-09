@@ -1,5 +1,6 @@
 """Authenticated local HTTP and WebSocket entry points."""
 
+import asyncio
 import re
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -19,6 +20,7 @@ from backend.ai_runtime.chat import ChatService
 from backend.config import PROTOCOL_VERSION, Settings
 from backend.core.db import Database
 from backend.core.secrets import SecretsUnavailable
+from backend.ops.routes import Operations
 from backend.persona_memory.packs import (
     IMAGE_TYPES,
     PACK_ID_PATTERN,
@@ -76,18 +78,22 @@ def create_app(
         active = next(iter(available.values()))
         database.set_state("active_pack_id", active.id)
     adapter = LLMProviderAdapter(settings, database)
-    windows = WindowConnections(settings, active, adapter)
+    windows = WindowConnections(settings, active)
     chat = ChatService(database, adapter, windows)
+    ops = Operations(settings, database, chat, packs)
 
     @asynccontextmanager
     async def lifespan(_app):
+        backup = asyncio.create_task(asyncio.to_thread(ops.startup_backup))
         try:
             yield
         finally:
             await chat.shutdown()
+            await backup
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.include_router(chat.router())
+    app.include_router(ops.router())
     app.include_router(today_router(TodayService(database), windows))
 
     @app.exception_handler(SecretsUnavailable)
@@ -189,7 +195,7 @@ def create_app(
 
     @app.websocket("/ws")
     async def window_connection(socket: WebSocket):
-        await windows.handle(socket)
+        await windows.handle(socket, ops.window_health)
 
     # Wrap the completed app so even ServerErrorMiddleware responses get CORS.
     return LocalCORS(

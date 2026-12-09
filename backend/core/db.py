@@ -30,8 +30,13 @@ class Database:
         self.path = path
 
     @contextmanager
-    def _connection(self, *, path: Path | None = None) -> Iterator[sqlite3.Connection]:
-        with closing(sqlite3.connect(path or self.path, isolation_level=None)) as connection:
+    def _connection(
+        self, *, path: Path | str | None = None, read_only: bool = False
+    ) -> Iterator[sqlite3.Connection]:
+        target = path or self.path
+        if read_only:
+            target = Path(target).absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(target, isolation_level=None, uri=read_only)) as connection:
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("PRAGMA busy_timeout = 5000")
             connection.execute("PRAGMA synchronous = NORMAL")
@@ -68,16 +73,51 @@ class Database:
 
             self._clock = clock
 
+    def user_version(self) -> int:
+        with self.read() as connection:
+            return connection.execute("PRAGMA user_version").fetchone()[0]
+
+    def hot_backup(self, path: Path) -> int:
+        """Copy committed pages including WAL contents, then verify the standalone copy."""
+        with self._connection() as source, self._connection(path=path) as target:
+            source.backup(target)
+            # Publish a self-contained backup file without WAL or SHM companions.
+            target.execute("PRAGMA journal_mode = DELETE")
+        return self.check_backup(path)
+
+    def check_backup(self, path: Path) -> int:
+        try:
+            with self._connection(path=path, read_only=True) as connection:
+                connection.execute("PRAGMA query_only = ON")
+                if connection.execute("PRAGMA quick_check").fetchall() == [("ok",)]:
+                    return connection.execute("PRAGMA user_version").fetchone()[0]
+        except sqlite3.DatabaseError:
+            pass
+        raise RuntimeError("DAAM backup failed quick_check")
+
+    @contextmanager
+    def snapshot_merge(self, *, dry_run: bool) -> Iterator[sqlite3.Connection]:
+        """Run real SQLite constraints against a disposable copy for a dry run."""
+        try:
+            if dry_run:
+                with self._connection(path=":memory:") as copy:
+                    with self.read() as source:
+                        source.backup(copy)
+                    with copy:
+                        copy.execute("BEGIN IMMEDIATE")
+                        yield copy
+            else:
+                with self.write() as connection:
+                    yield connection
+        except sqlite3.IntegrityError:
+            raise ValueError("Snapshot rows violate database constraints") from None
+
     def _backup_before_upgrade(self) -> None:
         backup = self.path.with_suffix(self.path.suffix + ".bak")
         with NamedTemporaryFile(dir=backup.parent, prefix=backup.name + ".", delete=False) as temp:
             staging = Path(temp.name)
         try:
-            # A second connection sees committed pages, including committed WAL contents.
-            with self._connection() as source, self._connection(path=staging) as target:
-                source.backup(target)
-                if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-                    raise RuntimeError("DAAM pre-upgrade backup failed quick_check")
+            self.hot_backup(staging)
             staging.replace(backup)
         finally:
             staging.unlink(missing_ok=True)
@@ -98,11 +138,11 @@ class Database:
     def device_id(self) -> str:
         return self._clock.device_id
 
-    def next_hlc(self, connection: sqlite3.Connection) -> str:
+    def next_hlc(self, connection: sqlite3.Connection, *, observed: str = "") -> str:
         """Allocate a timestamp inside the same write transaction as its sync record."""
         if not connection.in_transaction:
             raise RuntimeError("An open DAAM write transaction is required")
-        stamp = self._clock.next(self._read_state(connection, "last_hlc"))
+        stamp = self._clock.next(max(observed, self._read_state(connection, "last_hlc") or ""))
         self._write_state(connection, "last_hlc", stamp)
         return stamp
 
@@ -114,21 +154,23 @@ class Database:
         return json.loads(row[0]) if row else None
 
     @staticmethod
-    def _write_state(connection: sqlite3.Connection, key: str, value: object) -> None:
+    def _write_state(connection: sqlite3.Connection, key: str, value: object) -> str:
+        updated_at = datetime.now(UTC).isoformat()
         connection.execute(
             "INSERT INTO app_state (key, value_json, updated_at) VALUES (?, ?, ?) "
             "ON CONFLICT(key) DO UPDATE SET "
             "value_json = excluded.value_json, updated_at = excluded.updated_at",
-            (key, json.dumps(value, allow_nan=False), datetime.now(UTC).isoformat()),
+            (key, json.dumps(value, allow_nan=False), updated_at),
         )
+        return updated_at
 
     def get_state(self, key: str):
         with self.read() as connection:
             return self._read_state(connection, key)
 
-    def set_state(self, key: str, value: object) -> None:
+    def set_state(self, key: str, value: object) -> str:
         with self.write() as connection:
-            self._write_state(connection, key, value)
+            return self._write_state(connection, key, value)
 
     @contextmanager
     def read(self, *, snapshot: bool = False) -> Iterator[sqlite3.Connection]:

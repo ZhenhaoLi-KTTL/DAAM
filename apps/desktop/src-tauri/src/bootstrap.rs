@@ -25,6 +25,7 @@ struct Bootstrap {
     dev_mode: Option<bool>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Settings {
     pub(crate) repo_root: PathBuf,
     pub(crate) python_exe: PathBuf,

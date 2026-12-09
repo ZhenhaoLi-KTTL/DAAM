@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::bootstrap::Settings;
-use crate::{shutdown, win_process};
+use crate::shutdown::{self, ShutdownReason};
+use crate::win_process;
 
 const PROTOCOL: &str = "m0-v1";
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -39,13 +40,73 @@ pub(crate) struct RuntimeConfig {
     protocol_version: &'static str,
 }
 
-pub(crate) struct Backend {
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RestartReason {
+    Restart,
+    SafeMode,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct RuntimeRestarted {
+    pub(crate) reason: RestartReason,
+}
+
+pub(crate) struct Runtime {
+    settings: Settings,
+    backend: Option<Backend>,
+    closing: bool,
+}
+
+impl Runtime {
+    pub(crate) fn start(settings: Settings, safe_mode: bool) -> io::Result<Self> {
+        let backend = Backend::start(&settings, safe_mode)?;
+        Ok(Self {
+            settings,
+            backend: Some(backend),
+            closing: false,
+        })
+    }
+
+    pub(crate) fn config(&self) -> Option<&RuntimeConfig> {
+        self.backend.as_ref().map(|backend| &backend.configuration)
+    }
+
+    pub(crate) fn restart(&mut self, reason: RestartReason) -> io::Result<RuntimeRestarted> {
+        if self.closing {
+            return Err(io::Error::other("DAAM is exiting"));
+        }
+        if let Some(backend) = self.backend.take() {
+            backend.stop(ShutdownReason::Restart)?;
+        }
+        let safe_mode = matches!(reason, RestartReason::SafeMode);
+        self.backend = Some(Backend::start(&self.settings, safe_mode)?);
+        Ok(RuntimeRestarted { reason })
+    }
+
+    pub(crate) fn export_diagnostics(&self) -> io::Result<String> {
+        let config = self
+            .config()
+            .ok_or_else(|| io::Error::other("DAAM backend is unavailable"))?;
+        shutdown::export_diagnostics(config.port, &config.auth_token)
+    }
+
+    pub(crate) fn close(&mut self) -> io::Result<()> {
+        self.closing = true;
+        if let Some(backend) = self.backend.take() {
+            backend.stop(ShutdownReason::AppExit)?;
+        }
+        Ok(())
+    }
+}
+
+struct Backend {
     job: win_process::Job,
     configuration: RuntimeConfig,
 }
 
 impl Backend {
-    pub(crate) fn start(settings: &Settings) -> io::Result<Self> {
+    fn start(settings: &Settings, safe_mode: bool) -> io::Result<Self> {
         let token = win_process::token()?;
         let log = settings.data_dir.join("logs");
         let (job, stdout) = win_process::start(
@@ -58,6 +119,10 @@ impl Backend {
                 (
                     "DAAM_DEV_MODE",
                     OsStr::new(if settings.dev_mode { "1" } else { "0" }),
+                ),
+                (
+                    "DAAM_SAFE_MODE",
+                    OsStr::new(if safe_mode { "1" } else { "0" }),
                 ),
                 ("NO_PROXY", OsStr::new("127.0.0.1,localhost,::1")),
             ],
@@ -83,17 +148,25 @@ impl Backend {
         })
     }
 
-    pub(crate) fn config(&self) -> &RuntimeConfig {
-        &self.configuration
-    }
-
-    pub(crate) fn stop(self) -> io::Result<()> {
+    fn stop(self, reason: ShutdownReason) -> io::Result<()> {
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-        shutdown::request_shutdown(
+        let graceful = shutdown::request_shutdown(
             self.configuration.port,
             &self.configuration.auth_token,
+            reason,
             deadline,
-        )?;
+        )
+        .and_then(|()| self.wait_for_job(deadline));
+        if graceful.is_err() {
+            // Confirm the old process tree released its sockets before reuse of a dev port.
+            self.job.terminate()?;
+            self.wait_for_job(Instant::now() + SHUTDOWN_TIMEOUT)?;
+            eprintln!("DAAM used Job Object cleanup for the backend");
+        }
+        Ok(())
+    }
+
+    fn wait_for_job(&self, deadline: Instant) -> io::Result<()> {
         loop {
             if self.job.active_processes()? == 0 {
                 return Ok(());
@@ -148,6 +221,9 @@ fn parse_ready(line: &[u8]) -> io::Result<Ready> {
     Ok(ready)
 }
 
+#[cfg(all(test, feature = "custom-protocol"))]
+mod lifecycle;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,8 +242,21 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires this checkout's uv environment and DAAM_KEYRING_BACKEND=memory"]
-    fn windows_job_owns_backend_through_exit_and_forced_cleanup() -> io::Result<()> {
+    fn tray_restart_payload_contains_only_the_reason() {
+        for (reason, value) in [
+            (RestartReason::Restart, "restart"),
+            (RestartReason::SafeMode, "safe_mode"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(RuntimeRestarted { reason }).unwrap(),
+                serde_json::json!({"reason": value})
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the checkout's uv environment and DAAM_KEYRING_BACKEND=memory"]
+    fn windows_job_reclaims_backend_when_owner_drops() -> io::Result<()> {
         assert_eq!(
             std::env::var("DAAM_KEYRING_BACKEND").as_deref(),
             Ok("memory")
@@ -179,11 +268,12 @@ mod tests {
             .unwrap();
         let scratch = repo.join(".tmp_run");
         let unique = format!("tauri-lifecycle-{}", &win_process::token()?[..16]);
-        let directory = scratch.join(unique);
-        fs::create_dir_all(&directory)?;
+        fs::create_dir_all(&scratch)?;
         let scratch = scratch.canonicalize()?;
-        let directory = directory.canonicalize()?;
         assert_eq!(scratch.parent(), Some(repo.canonicalize()?.as_path()));
+        let directory = scratch.join(unique);
+        fs::create_dir(&directory)?;
+        let directory = directory.canonicalize()?;
         assert_eq!(directory.parent(), Some(scratch.as_path()));
         struct Cleanup(PathBuf);
         impl Drop for Cleanup {
@@ -202,21 +292,7 @@ mod tests {
             allow_multi_instance: false,
         };
 
-        for cycle in 1..=10 {
-            let backend = Backend::start(&settings)?;
-            let members = backend.job.process_handles()?;
-            assert!(!members.is_empty());
-            let start = Instant::now();
-            backend.stop()?;
-            win_process::wait_for_exit(&members)?;
-            println!(
-                "PASS graceful cycle {cycle}: {} processes exited in {} ms",
-                members.len(),
-                start.elapsed().as_millis()
-            );
-        }
-
-        let backend = Backend::start(&settings)?;
+        let backend = Backend::start(&settings, false)?;
         let members = backend.job.process_handles()?;
         assert!(!members.is_empty());
         drop(backend);

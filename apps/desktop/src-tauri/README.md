@@ -1,5 +1,16 @@
 # DAAM Tauri 薄壳
 
+## M1-S4 托盘自救交接
+
+2026-12-08，Windows 11、Tauri 2.13.0。托盘在打开工作台、切换气泡、召回桌宠和退出之外，新增重启后端、安全模式重启和导出诊断包。七个操作 ID 采用冻结契约。 [桌面 IPC 契约](../../../docs/contracts/runtime_ipc.json) · [托盘实现](src/main.rs)
+
+- 两种重启都向当前后端发送 `POST /internal/shutdown` 和 `reason: "restart"`。常规重启给新后端注入 `DAAM_SAFE_MODE=0`，安全模式重启注入 `1`。壳在重启前等待旧 Job 内的进程退出。如果 2 秒内无法优雅关闭，壳会终止原 Job 并最多再等 2 秒，确认旧监听端口已随进程释放。新进程进入独立 Job，重新生成 32 字节令牌。托盘操作由工作线程串行访问运行状态，避免长时间占用窗口事件线程。 [运行期实现](src/runtime.rs)
+- 三个 WebView 可监听 `daam://runtime-restarted`。事件只有 `reason`，值为 `restart` 或 `safe_mode`。收到事件后应废弃旧客户端配置，重新调用 `get_runtime_config`，用新令牌打开和鉴权 WebSocket，再请求 `state.snapshot` 和 `GET /api/v1/system/status`。壳收到新后端的 ready 握手并替换运行状态后才发事件。三个窗口仅新增事件监听和取消监听的权限。拖动权限仍由桌宠的专用 capability 提供。 [窗口权限](capabilities/)
+- 托盘诊断使用已有令牌，通过带截止时间的 `std::net::TcpStream` 请求环回后端。壳读取响应中的路径，通过原生 Windows 对话框展示结果。诊断请求超时为 5 秒，HTTP 响应头和响应体验证限制为 16 KiB，以匹配本机短 JSON 响应。 [本机 HTTP 客户端](src/shutdown.rs)
+- 从仓库根运行 `uv run --locked --offline --no-sync python scripts/test_m1_lifecycle.py`。脚本使用预热的 Cargo 缓存和已有 `apps/desktop/dist`，每轮启动真实 Tauri 事件循环、托盘和三个 WebView2 窗口。脚本调用托盘使用的同一操作处理函数，核对模式切换、事件、旧令牌失效、诊断路径和 Windows Job 成员退出。原生浏览器进程的退出单独通过 Windows 同步句柄确认，隔离缓存随后删除。额外一轮验证关闭 Job 句柄时回收后端进程。 [生命周期脚本](../../../scripts/test_m1_lifecycle.py)
+
+默认离线 Rust 测试通过 13 项，`cargo check` 和 `custom-protocol` 构建通过。独立 GUI 脚本通过五轮安全模式重启和五轮常规重启，每轮都从另一种模式开始。十轮均确认旧后端、新后端和 WebView2 浏览器进程退出。额外强制清理回收三个 Job 成员。前端 TypeScript 和 ESLint 检查也通过。
+
 ## M1-S1 桌面交接
 
 2026-12-07，Windows 11。以下实现对应 [M1 桌面 IPC 契约](../../../docs/contracts/runtime_ipc.json)。下方 M0 记录保留原方案及其验证结果。

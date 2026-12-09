@@ -1,6 +1,6 @@
 {
   "identifier": "daam-windows",
-  "description": "Expose DAAM runtime configuration to the three local desktop windows.",
+  "description": "Expose runtime configuration and event listeners to the three local desktop windows.",
   "windows": ["pet_window", "bubble_window", "workbench_window"],
-  "permissions": ["allow-get-runtime-config"]
+  "permissions": ["allow-get-runtime-config", "core:event:allow-listen", "core:event:allow-unlisten"]
 }

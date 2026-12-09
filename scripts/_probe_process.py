@@ -6,13 +6,14 @@ import shutil
 import subprocess
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from time import monotonic, sleep
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 @contextmanager
-def isolated_workspace():
+def isolated_workspace(*, cleanup_timeout=0):
     scratch = ROOT / ".tmp_run"
     scratch.mkdir(exist_ok=True)
     if scratch.resolve() != scratch:
@@ -23,9 +24,17 @@ def isolated_workspace():
     try:
         yield workspace
     finally:
-        if workspace.resolve() != workspace:
-            raise OSError("probe workspace moved outside its original path")
-        shutil.rmtree(workspace)
+        deadline = monotonic() + cleanup_timeout
+        while True:
+            if workspace.resolve() != workspace:
+                raise OSError("probe workspace moved outside its original path")
+            try:
+                shutil.rmtree(workspace)
+                break
+            except PermissionError as error:
+                if getattr(error, "winerror", None) not in (32, 33) or monotonic() >= deadline:
+                    raise
+                sleep(0.1)
 
 
 def probe_env(workspace):
@@ -61,7 +70,7 @@ async def drain(stream):
 
 
 @asynccontextmanager
-async def cli_process(command, workspace, env):
+async def cli_process(command, workspace, env, *, read_stderr=drain):
     process = await asyncio.create_subprocess_exec(
         *command,
         stdin=asyncio.subprocess.PIPE,
@@ -72,7 +81,7 @@ async def cli_process(command, workspace, env):
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         limit=1024 * 1024,
     )
-    stderr_task = asyncio.create_task(drain(process.stderr))
+    stderr_task = asyncio.create_task(read_stderr(process.stderr))
     try:
         yield process
     finally:

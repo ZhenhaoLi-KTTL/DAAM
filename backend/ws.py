@@ -1,6 +1,7 @@
 """Authenticated window connections and shared desktop WebSocket state."""
 
 import asyncio
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -11,13 +12,13 @@ from uuid import uuid4
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
 
-from backend.ai_runtime.adapter import LLMProviderAdapter
 from backend.config import PROTOCOL_VERSION, TOKEN_PATTERN, Settings
 from backend.core.db import Database
 from backend.persona_memory.packs import CharacterPack
 from backend.security import host_allowed, valid_token
 
 Window = Literal["pet", "bubble", "workbench"]
+KillSwitchMode = Literal["normal", "dnd", "kill"]
 ShutdownReason = Literal["app_exit", "restart", "panic"]
 NonemptyText = Annotated[str, Field(min_length=1)]
 FORBIDDEN_QUERY_PARAMS = {"token", "auth", "access_token", "x-daam-token"}
@@ -119,11 +120,8 @@ class Peer:
 
 
 class WindowConnections:
-    def __init__(
-        self, settings: Settings, active_pack: CharacterPack | None, adapter: LLMProviderAdapter
-    ):
+    def __init__(self, settings: Settings, active_pack: CharacterPack | None):
         self.settings = settings
-        self.adapter = adapter
         self.active_pack = active_pack
         self.avatar_state = "idle"
         self.active_bubble: dict | None = None
@@ -142,7 +140,9 @@ class WindowConnections:
 
         await asyncio.gather(*(close(peer) for peer in tuple(self.peers)), return_exceptions=True)
 
-    async def handle(self, socket: WebSocket) -> None:
+    async def handle(
+        self, socket: WebSocket, health_status: Callable[[], tuple[str, str, str]]
+    ) -> None:
         origins = socket.headers.getlist("origin")
         forbidden_query = any(
             key.casefold() in FORBIDDEN_QUERY_PARAMS for key, _ in socket.query_params.multi_items()
@@ -190,7 +190,7 @@ class WindowConnections:
                 except ValueError:
                     await peer.close(4002)
                     return
-                await self.reply(peer, auth.window, frame)
+                await self.reply(peer, auth.window, frame, health_status)
         except WebSocketDisconnect:
             pass
         finally:
@@ -201,6 +201,7 @@ class WindowConnections:
         peer: Peer,
         window: Window,
         frame: Ping | WindowReady | StateSyncRequest | PetInteract | BubbleAction,
+        health_status: Callable[[], tuple[str, str, str]],
     ) -> None:
         if isinstance(frame, WindowReady) and frame.window != window:
             await peer.close(4002)
@@ -211,17 +212,18 @@ class WindowConnections:
                 if self.stopping:
                     return
                 if isinstance(frame, (StateSyncRequest, WindowReady)):
+                    health, mode, provider = await asyncio.to_thread(health_status)
                     await peer.send(
                         {
                             "type": "state.snapshot",
                             "avatar_state": self.avatar_state,
                             "active_pack_id": self.active_pack_id,
-                            "runtime_health": "green",
-                            "kill_switch_mode": self.adapter.kill_switch,
+                            "runtime_health": health,
+                            "kill_switch_mode": mode,
                             "llm_mode": self.settings.llm_mode,
                             "active_bubble": self.active_bubble,
                             "safe_mode": self.settings.safe_mode,
-                            "active_provider": self.adapter.active_provider,
+                            "active_provider": provider,
                         }
                     )
                 elif isinstance(frame, PetInteract):

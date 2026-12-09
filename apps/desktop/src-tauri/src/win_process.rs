@@ -23,6 +23,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, IsProcessInJob, JobObjectBasicAccountingInformation,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    TerminateJobObject,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
@@ -54,6 +55,10 @@ impl Job {
             )
         })?;
         Ok(Self(handle))
+    }
+
+    pub(crate) fn terminate(&self) -> io::Result<()> {
+        check(unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) })
     }
 
     pub(crate) fn active_processes(&self) -> io::Result<u32> {
