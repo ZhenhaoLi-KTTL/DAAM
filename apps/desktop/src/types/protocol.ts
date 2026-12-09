@@ -471,6 +471,114 @@ export interface SoftDeleteResponse {
   deleted_at: string;
 }
 
+export type RuntimeRestartReason = 'restart' | 'safe_mode';
+
+export interface RuntimeRestartedPayload {
+  reason: RuntimeRestartReason;
+}
+
+export type SystemIssueSeverity = 'info' | 'yellow' | 'red';
+
+export interface SystemIssueCard {
+  code: string;
+  severity: SystemIssueSeverity;
+  title: string;
+  what_happened: string;
+  impact: string;
+  recovery_action: string;
+}
+
+export type BackupKind = 'daily' | 'monthly' | 'manual';
+
+export interface BackupRecord {
+  id: string;
+  backup_kind: BackupKind;
+  file_path: string;
+  size_bytes: number;
+  quick_check_ok: boolean;
+  db_user_version: number;
+  created_at: string;
+}
+
+export interface BackupRetentionPolicy {
+  daily_days: number;
+  monthly_months: number;
+}
+
+export interface BackupListResponse {
+  retention_policy: BackupRetentionPolicy;
+  backups: BackupRecord[];
+}
+
+export interface RunBackupRequest {
+  kind?: BackupKind;
+}
+
+export interface SystemStatusResponse {
+  runtime_health: HealthStatus;
+  kill_switch_mode: KillSwitchMode;
+  safe_mode: boolean;
+  llm_mode: LlmMode;
+  active_provider: ProviderKind;
+  active_pack_id: string;
+  device_id: string;
+  db_user_version: number;
+  disk_free_bytes: number;
+  daily_cap: DailyCapSummary;
+  today_usage: DailyUsageSummary;
+  last_backup: BackupRecord | null;
+  issues: SystemIssueCard[];
+}
+
+export interface KillSwitchUpdateRequest {
+  mode: KillSwitchMode;
+}
+
+export interface KillSwitchUpdateResponse {
+  kill_switch_mode: KillSwitchMode;
+  runtime_health: HealthStatus;
+  updated_at: string;
+}
+
+export type SnapshotKeyMode = 'master_key' | 'passphrase';
+
+export interface SnapshotExportRequest {
+  key_mode?: SnapshotKeyMode;
+  passphrase?: string | null;
+  output_path?: string | null;
+}
+
+export interface SnapshotExportResponse {
+  path: string;
+  filename: string;
+  sha256: string;
+  schema_ver: number;
+  key_mode: SnapshotKeyMode;
+  table_counts: Record<string, number>;
+  created_at: string;
+}
+
+export interface SnapshotImportRequest {
+  input_path: string;
+  passphrase?: string | null;
+  dry_run?: boolean;
+}
+
+export interface SnapshotImportResponse {
+  schema_ver: number;
+  dry_run: boolean;
+  applied_counts: Record<string, number>;
+  skipped_older_counts: Record<string, number>;
+  total_records: number;
+}
+
+export interface DiagnosticsExportResponse {
+  path: string;
+  size_bytes: number;
+  included_files: string[];
+  created_at: string;
+}
+
 const LABEL_TO_ROLE: Record<WindowLabel, WindowRole> = {
   pet_window: 'pet',
   bubble_window: 'bubble',

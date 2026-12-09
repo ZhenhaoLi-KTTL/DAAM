@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { recallPetWindow } from '../config/desktopIpc';
 import { DEFAULT_SAMPLE_PACK } from '../config/samplePack';
+import { RESTART_REASON_LABELS } from '../ops/opsState';
 import { useRuntimeStore, type WorkbenchTab } from '../store/runtimeStore';
 import { runtimeSession } from '../transport/client';
 import type { AvatarState } from '../types/protocol';
 import { AiSettingsPanel } from './AiSettingsPanel';
 import { AvatarCanvas } from './AvatarCanvas';
 import { ChatPanel } from './ChatPanel';
+import { OpsHealthPanel } from './OpsHealthPanel';
 import { PackSelector } from './PackSelector';
 import { StatusBadge } from './StatusBadge';
 import { TodayPanel } from './TodayPanel';
@@ -48,6 +50,7 @@ export function WorkbenchView() {
   const shutdownInfo = useRuntimeStore((s) => s.shutdownInfo);
   const errorDetail = useRuntimeStore((s) => s.errorDetail);
   const protocolLog = useRuntimeStore((s) => s.protocolLog);
+  const ops = useRuntimeStore((s) => s.ops);
   const setWorkbenchTab = useRuntimeStore((s) => s.setWorkbenchTab);
 
   const [recallNotice, setRecallNotice] = useState<string | null>(null);
@@ -56,8 +59,17 @@ export function WorkbenchView() {
   const packId = snapshot?.active_pack_id ?? manifest.id;
   const avatarState = snapshot?.avatar_state ?? manifest.avatar.default_state;
   const stateAsset = manifest.avatar.fsm_states[avatarState] ?? manifest.avatar.fsm_states.idle;
-  const actualProvider = snapshot?.active_provider ?? health?.active_provider ?? '-';
-  const safeMode = snapshot?.safe_mode ?? health?.safe_mode ?? false;
+  const actualProvider =
+    ops.systemStatus?.active_provider ??
+    snapshot?.active_provider ??
+    health?.active_provider ??
+    '-';
+  const safeMode = ops.systemStatus?.safe_mode ?? snapshot?.safe_mode ?? health?.safe_mode ?? false;
+  const killSwitchMode =
+    ops.systemStatus?.kill_switch_mode ??
+    snapshot?.kill_switch_mode ??
+    health?.kill_switch_mode ??
+    'normal';
 
   const canRetry =
     phase === 'auth_failed' ||
@@ -97,11 +109,31 @@ export function WorkbenchView() {
     >
       <header className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-700/90 bg-slate-900/90 px-4 py-3">
         <div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-base font-semibold tracking-wide text-slate-50">
               DAAM M1 桌面工作台
             </h1>
             <StatusBadge phase={phase} />
+            {safeMode && (
+              <span
+                data-testid="workbench-safe-mode-badge"
+                className="rounded border border-amber-500/60 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-200"
+              >
+                安全模式
+              </span>
+            )}
+            {killSwitchMode !== 'normal' && (
+              <span
+                data-testid="workbench-kill-switch-badge"
+                className={`rounded border px-2 py-0.5 text-[11px] font-medium ${
+                  killSwitchMode === 'kill'
+                    ? 'border-rose-500/60 bg-rose-500/15 text-rose-200'
+                    : 'border-amber-500/60 bg-amber-500/15 text-amber-200'
+                }`}
+              >
+                {killSwitchMode === 'kill' ? '紧急停止' : '勿扰模式'}
+              </span>
+            )}
           </div>
           <p className="mt-1 text-xs text-slate-400">
             运行来源: {sourceMode ?? '未知'} · 窗口标签: {windowLabel ?? '未解析'} (WS 角色:{' '}
@@ -133,6 +165,27 @@ export function WorkbenchView() {
           className="rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-2 text-xs text-sky-100"
         >
           {recallNotice}
+        </div>
+      )}
+
+      {ops.lastRestartNotice && phase === 'connected' && (
+        <div
+          data-testid="runtime-restarted-banner"
+          className="flex items-center justify-between gap-2 rounded-xl border border-sky-500/50 bg-sky-500/10 px-4 py-2 text-xs text-sky-100"
+        >
+          <span>
+            已响应托盘「{RESTART_REASON_LABELS[ops.lastRestartNotice.reason]}
+            」并自动重连新后端（无需刷新页面， safe_mode={safeMode ? 'true' : 'false'}）。
+          </span>
+          <button
+            type="button"
+            onClick={() =>
+              useRuntimeStore.getState().updateOps((prev) => ({ ...prev, lastRestartNotice: null }))
+            }
+            className="shrink-0 rounded border border-sky-400/40 px-2 py-0.5 text-[11px] hover:bg-sky-500/20"
+          >
+            知道了
+          </button>
         </div>
       )}
 
@@ -311,6 +364,8 @@ export function WorkbenchView() {
 
       {currentTab === 'health' && (
         <div className="space-y-4">
+          <OpsHealthPanel />
+
           <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div className="rounded-xl border border-slate-800 bg-slate-900/75 p-3">
               <div className="text-[11px] text-slate-400">后端端点 (127.0.0.1)</div>

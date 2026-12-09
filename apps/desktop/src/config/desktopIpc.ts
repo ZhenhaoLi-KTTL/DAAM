@@ -1,5 +1,8 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { createAsyncEventSubscription, sanitizeRestartPayload } from '../ops/opsState';
+import type { RuntimeRestartedPayload } from '../types/protocol';
 
 function currentWindowLabel(): string | null {
   if (!isTauri()) {
@@ -57,4 +60,21 @@ export async function recallPetWindow(): Promise<boolean> {
   }
   await invoke('recall_pet_window');
   return true;
+}
+
+export function subscribeRuntimeRestarted(
+  onRestarted: (payload: RuntimeRestartedPayload) => void,
+): () => void {
+  if (!isTauri()) {
+    return () => {};
+  }
+  return createAsyncEventSubscription<unknown>(
+    (handler) => listen<unknown>('daam://runtime-restarted', (event) => handler(event.payload)),
+    (rawPayload) => {
+      const payload = sanitizeRestartPayload(rawPayload);
+      if (payload) {
+        onRestarted(payload);
+      }
+    },
+  );
 }

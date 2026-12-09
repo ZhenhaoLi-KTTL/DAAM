@@ -13,6 +13,7 @@ import {
   type ResolvedWindowRuntime,
 } from '../config/runtimeConfig';
 import { useRuntimeStore } from '../store/runtimeStore';
+import { BACKUP_KIND_LABELS, describeOpsHttpError, KILL_SWITCH_LABELS } from '../ops/opsState';
 import {
   clearPendingCheckIn,
   describeTodayHttpError,
@@ -25,16 +26,22 @@ import {
 import type {
   AiConfigResponse,
   AiConfigUpdateRequest,
+  BackupKind,
+  BackupListResponse,
+  BackupRecord,
   ChatMessagesResponse,
   ChatTurnAccepted,
   ChatTurnCancelResponse,
   ChatTurnModeOverride,
   ClientMessage,
+  DiagnosticsExportResponse,
   HabitCheckInRequest,
   HabitCheckInResponse,
   HabitEntryType,
   HealthResponse,
   KillSwitchMode,
+  KillSwitchUpdateRequest,
+  KillSwitchUpdateResponse,
   PackListResponse,
   PetInteractAction,
   ProviderKind,
@@ -42,9 +49,16 @@ import type {
   RoutineCreateRequest,
   RoutineListResponse,
   RoutineUpdateRequest,
+  RuntimeRestartReason,
   ServerMessage,
   SetActivePackResponse,
+  SnapshotExportRequest,
+  SnapshotExportResponse,
+  SnapshotImportRequest,
+  SnapshotImportResponse,
+  SnapshotKeyMode,
   SoftDeleteResponse,
+  SystemStatusResponse,
   Task,
   TaskCreateRequest,
   TaskUpdateRequest,
@@ -125,6 +139,8 @@ class RuntimeSession {
   private packsSeq = 0;
   private todaySeq = 0;
   private routinesSeq = 0;
+  private systemStatusSeq = 0;
+  private backupsSeq = 0;
   private todayRefreshTimer: number | null = null;
   private pendingRoutineRefresh = false;
   private chatSelectionSeq = 0;
@@ -136,15 +152,44 @@ class RuntimeSession {
   private shutdownSeen = false;
   private shutdownTimer: number | null = null;
 
-  async start(): Promise<void> {
+  async start(options?: { restartReason?: RuntimeRestartReason }): Promise<void> {
     const gen = ++this.generation;
+    this.packsSeq += 1;
+    this.todaySeq += 1;
+    this.routinesSeq += 1;
+    this.systemStatusSeq += 1;
+    this.backupsSeq += 1;
     this.loadedChatPackGen = {};
+    this.submittingTurn = false;
+    this.pendingReconnectReconcile = false;
+    this.resolved = null;
     this.teardownSocket();
     this.shutdownSeen = false;
 
     const store = useRuntimeStore.getState();
+    const hadLoadedChat = Object.keys(store.chat.byPack).length > 0;
+    const hadPendingChat =
+      store.chat.activeTurnId !== null ||
+      store.chat.submitting ||
+      Object.keys(store.chat.bufferedTurns).length > 0 ||
+      store.chat.needsReconcile;
+    if (options?.restartReason && (hadLoadedChat || hadPendingChat)) {
+      this.pendingReconnectReconcile = true;
+    }
+
     store.resetForConnect();
-    store.appendLog('sys', '正在解析窗口角色与运行期配置');
+    store.updateOps((prev) => ({
+      ...prev,
+      lastRestartNotice: options?.restartReason
+        ? { reason: options.restartReason, ts: new Date().toISOString() }
+        : null,
+    }));
+    store.appendLog(
+      'sys',
+      options?.restartReason
+        ? `收到托盘重启通知 (reason=${options.restartReason})，正在刷新运行期配置并重连`
+        : '正在解析窗口角色与运行期配置',
+    );
 
     let runtime: ResolvedWindowRuntime;
     try {
@@ -210,8 +255,17 @@ class RuntimeSession {
     void this.start();
   }
 
+  async handleRuntimeRestarted(reason: RuntimeRestartReason): Promise<void> {
+    await this.start({ restartReason: reason });
+  }
+
   dispose(): void {
     this.generation += 1;
+    this.packsSeq += 1;
+    this.todaySeq += 1;
+    this.routinesSeq += 1;
+    this.systemStatusSeq += 1;
+    this.backupsSeq += 1;
     this.submittingTurn = false;
     this.pendingReconnectReconcile = false;
     this.teardownSocket();
@@ -227,7 +281,8 @@ class RuntimeSession {
 
   async probeUnauthenticatedHealth(): Promise<void> {
     const store = useRuntimeStore.getState();
-    if (!this.resolved) {
+    const runtime = this.resolved;
+    if (!runtime) {
       store.setUnauthProbe({
         httpStatus: null,
         corsReadable: false,
@@ -237,15 +292,22 @@ class RuntimeSession {
       return;
     }
 
-    const url = `${this.resolved.config.http_base_url}/health`;
+    const gen = this.generation;
+    const url = `${runtime.config.http_base_url}/health`;
     store.appendLog('http', `GET ${url} (无 ${TOKEN_HEADER} 诊断)`);
 
     try {
       const response = await fetch(url, { method: 'GET' });
+      if (gen !== this.generation) {
+        return;
+      }
       let detail = `HTTP ${response.status}`;
       let corsReadable = false;
       try {
         const body = (await response.json()) as { detail?: string };
+        if (gen !== this.generation) {
+          return;
+        }
         corsReadable = true;
         if (body && typeof body.detail === 'string') {
           detail = body.detail;
@@ -253,27 +315,35 @@ class RuntimeSession {
       } catch {
         corsReadable = false;
       }
+      if (gen !== this.generation) {
+        return;
+      }
 
       const checkedAt = new Date().toISOString();
-      store.setUnauthProbe({
+      useRuntimeStore.getState().setUnauthProbe({
         httpStatus: response.status,
         corsReadable,
         detail,
         checkedAt,
       });
-      store.appendLog(
-        'http',
-        `<- HTTP ${response.status} (CORS 可读=${corsReadable ? '是' : '否'}, detail=${detail})`,
-      );
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- HTTP ${response.status} (CORS 可读=${corsReadable ? '是' : '否'}, detail=${detail})`,
+        );
     } catch (error) {
+      if (gen !== this.generation) {
+        return;
+      }
       const detail = error instanceof Error ? error.message : String(error);
-      store.setUnauthProbe({
+      useRuntimeStore.getState().setUnauthProbe({
         httpStatus: null,
         corsReadable: false,
         detail: `网络或 CORS 拦截: ${detail}`,
         checkedAt: new Date().toISOString(),
       });
-      store.appendLog('http', `<- 无令牌探测异常: ${detail}`);
+      useRuntimeStore.getState().appendLog('http', `<- 无令牌探测异常: ${detail}`);
     }
   }
 
@@ -847,6 +917,7 @@ class RuntimeSession {
   }
 
   async reconcileChat(packId?: string | null): Promise<boolean> {
+    const gen = this.generation;
     const store = useRuntimeStore.getState();
     const targetPackId =
       packId ?? this.selectedChatPackId ?? store.snapshot?.active_pack_id ?? null;
@@ -858,7 +929,10 @@ class RuntimeSession {
             forceSelectionCheck: false,
           })
         : true;
-    await Promise.all([this.fetchAiConfig(), this.refreshHealth()]);
+    await Promise.all([this.fetchAiConfig(), this.refreshHealth(), this.fetchSystemStatus()]);
+    if (gen !== this.generation) {
+      return false;
+    }
     if (historyOk) {
       useRuntimeStore.getState().updateChat((prev) => ({
         ...prev,
@@ -2124,6 +2198,20 @@ class RuntimeSession {
       }
       return result;
     } catch (error) {
+      if (gen !== this.generation) {
+        if (isMultiCount) {
+          useRuntimeStore.getState().updateToday((prev) => ({
+            ...prev,
+            pendingCheckIns: markPendingCheckInError(
+              prev.pendingCheckIns,
+              routine.id,
+              entryDate,
+              '会话已切换，可保留原次标识继续重试打卡。',
+            ),
+          }));
+        }
+        return null;
+      }
       const message = error instanceof Error ? error.message : String(error);
       const friendly = `提交打卡失败：${message}`;
       useRuntimeStore.getState().updateToday((prev) => ({
@@ -2259,6 +2347,681 @@ class RuntimeSession {
         void this.fetchRoutines();
       }
     }, 40);
+  }
+
+  async fetchSystemStatus(): Promise<SystemStatusResponse | null> {
+    const runtime = this.resolved;
+    if (!runtime) {
+      return null;
+    }
+
+    const gen = this.generation;
+    const seq = ++this.systemStatusSeq;
+    useRuntimeStore.getState().updateOps((prev) => ({
+      ...prev,
+      statusLoading: true,
+    }));
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/system/status`, {
+        method: 'GET',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+        },
+      });
+      if (gen !== this.generation || seq !== this.systemStatusSeq) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeOpsHttpError(
+          'status',
+          response.status,
+          await readJsonDetail(response),
+        );
+        useRuntimeStore.getState().updateOps((prev) => ({
+          ...prev,
+          statusLoading: false,
+          statusError: message,
+        }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- GET /api/v1/system/status 失败 (HTTP ${response.status})`);
+        return null;
+      }
+
+      const parsed: unknown = await response.json();
+      if (gen !== this.generation || seq !== this.systemStatusSeq) {
+        return null;
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('系统状态响应不是有效 JSON 对象');
+      }
+      const candidate = parsed as Partial<SystemStatusResponse>;
+      if (
+        (candidate.runtime_health !== 'green' &&
+          candidate.runtime_health !== 'yellow' &&
+          candidate.runtime_health !== 'red') ||
+        !isKillSwitchMode(candidate.kill_switch_mode) ||
+        typeof candidate.safe_mode !== 'boolean' ||
+        !isProviderKind(candidate.active_provider) ||
+        !Array.isArray(candidate.issues) ||
+        !candidate.daily_cap ||
+        !candidate.today_usage
+      ) {
+        throw new Error('系统状态响应缺少必要字段');
+      }
+
+      const status = candidate as SystemStatusResponse;
+      const store = useRuntimeStore.getState();
+      store.updateOps((prev) => ({
+        ...prev,
+        systemStatus: status,
+        statusLoading: false,
+        statusError: null,
+      }));
+      store.updateSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              runtime_health: status.runtime_health,
+              kill_switch_mode: status.kill_switch_mode,
+              safe_mode: status.safe_mode,
+              llm_mode: status.llm_mode,
+              active_provider: status.active_provider,
+              active_pack_id: status.active_pack_id,
+            }
+          : prev,
+      );
+      store.appendLog(
+        'http',
+        `<- GET /api/v1/system/status (health=${status.runtime_health}, safe=${status.safe_mode}, kill=${status.kill_switch_mode}, issues=${status.issues.length})`,
+      );
+      return status;
+    } catch (error) {
+      if (gen !== this.generation || seq !== this.systemStatusSeq) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateOps((prev) => ({
+        ...prev,
+        statusLoading: false,
+        statusError: `获取系统状态失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- GET /api/v1/system/status 异常: ${message}`);
+      return null;
+    }
+  }
+
+  async setKillSwitchMode(mode: KillSwitchMode): Promise<KillSwitchUpdateResponse | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    if (!runtime) {
+      store.updateOps((prev) => ({
+        ...prev,
+        killSwitchError: '运行期配置尚未就绪，无法切换总闸。',
+      }));
+      return null;
+    }
+    if (store.ops.killSwitchSaving) {
+      return null;
+    }
+
+    const gen = this.generation;
+    store.updateOps((prev) => ({
+      ...prev,
+      killSwitchSaving: true,
+      killSwitchError: null,
+      killSwitchNotice: null,
+    }));
+
+    const body: KillSwitchUpdateRequest = { mode };
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/system/kill-switch`, {
+        method: 'PUT',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeOpsHttpError(
+          'kill_switch',
+          response.status,
+          await readJsonDetail(response),
+        );
+        useRuntimeStore.getState().updateOps((prev) => ({
+          ...prev,
+          killSwitchSaving: false,
+          killSwitchError: message,
+        }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- PUT /api/v1/system/kill-switch 失败 (HTTP ${response.status})`);
+        return null;
+      }
+
+      const updated = (await response.json()) as KillSwitchUpdateResponse;
+      if (gen !== this.generation) {
+        return null;
+      }
+      const current = useRuntimeStore.getState();
+      current.updateSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              runtime_health: updated.runtime_health,
+              kill_switch_mode: updated.kill_switch_mode,
+              ...(updated.kill_switch_mode === 'kill' ? { active_provider: 'l0_template' } : {}),
+            }
+          : prev,
+      );
+      current.updateOps((prev) => ({
+        ...prev,
+        killSwitchSaving: false,
+        killSwitchError: null,
+        killSwitchNotice: `运行模式已确认切换为：${KILL_SWITCH_LABELS[updated.kill_switch_mode]}`,
+      }));
+      current.appendLog(
+        'http',
+        `<- PUT /api/v1/system/kill-switch (mode=${updated.kill_switch_mode}, health=${updated.runtime_health})`,
+      );
+      void Promise.all([this.fetchSystemStatus(), this.fetchAiConfig(), this.refreshHealth()]);
+      return updated;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateOps((prev) => ({
+        ...prev,
+        killSwitchSaving: false,
+        killSwitchError: `切换运行总闸失败：${message}`,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- PUT /api/v1/system/kill-switch 异常: ${message}`);
+      return null;
+    }
+  }
+
+  async fetchBackups(): Promise<BackupListResponse | null> {
+    const runtime = this.resolved;
+    if (!runtime) {
+      return null;
+    }
+
+    const gen = this.generation;
+    const seq = ++this.backupsSeq;
+    useRuntimeStore.getState().updateOps((prev) => ({
+      ...prev,
+      backupsLoading: true,
+    }));
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/ops/backups`, {
+        method: 'GET',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+        },
+      });
+      if (gen !== this.generation || seq !== this.backupsSeq) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeOpsHttpError(
+          'backups',
+          response.status,
+          await readJsonDetail(response),
+        );
+        useRuntimeStore.getState().updateOps((prev) => ({
+          ...prev,
+          backupsLoading: false,
+          backupsError: message,
+        }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- GET /api/v1/ops/backups 失败 (HTTP ${response.status})`);
+        return null;
+      }
+
+      const parsed: unknown = await response.json();
+      if (gen !== this.generation || seq !== this.backupsSeq) {
+        return null;
+      }
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('备份列表响应不是有效 JSON 对象');
+      }
+      const candidate = parsed as Partial<BackupListResponse>;
+      if (!candidate.retention_policy || !Array.isArray(candidate.backups)) {
+        throw new Error('备份列表响应缺少必要字段');
+      }
+      const result = candidate as BackupListResponse;
+      useRuntimeStore.getState().updateOps((prev) => ({
+        ...prev,
+        backups: result.backups,
+        retentionPolicy: result.retention_policy,
+        backupsLoading: false,
+        backupsError: null,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- GET /api/v1/ops/backups (count=${result.backups.length})`);
+      return result;
+    } catch (error) {
+      if (gen !== this.generation || seq !== this.backupsSeq) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateOps((prev) => ({
+        ...prev,
+        backupsLoading: false,
+        backupsError: `获取备份列表失败：${message}`,
+      }));
+      useRuntimeStore.getState().appendLog('http', `<- GET /api/v1/ops/backups 异常: ${message}`);
+      return null;
+    }
+  }
+
+  async runBackup(kind: BackupKind = 'manual'): Promise<BackupRecord | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    if (!runtime) {
+      store.updateOps((prev) => ({ ...prev, backupsError: '运行期配置尚未就绪，无法执行备份。' }));
+      return null;
+    }
+    if (store.ops.backupRunning) {
+      return null;
+    }
+
+    const gen = this.generation;
+    store.updateOps((prev) => ({
+      ...prev,
+      backupRunning: true,
+      backupsError: null,
+      backupNotice: null,
+    }));
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/ops/backups/run`, {
+        method: 'POST',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ kind }),
+      });
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeOpsHttpError(
+          'backups',
+          response.status,
+          await readJsonDetail(response),
+        );
+        useRuntimeStore.getState().updateOps((prev) => ({
+          ...prev,
+          backupRunning: false,
+          backupsError: message,
+        }));
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- POST /api/v1/ops/backups/run 失败 (HTTP ${response.status})`);
+        return null;
+      }
+
+      const record = (await response.json()) as BackupRecord;
+      if (gen !== this.generation) {
+        return null;
+      }
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- POST /api/v1/ops/backups/run (kind=${record.backup_kind}, ok=${record.quick_check_ok})`,
+        );
+      await Promise.all([this.fetchBackups(), this.fetchSystemStatus()]);
+      if (gen === this.generation) {
+        useRuntimeStore.getState().updateOps((prev) => ({
+          ...prev,
+          backupRunning: false,
+          backupNotice: `已完成${BACKUP_KIND_LABELS[record.backup_kind]}并通过 quick_check 校验。`,
+        }));
+      }
+      return record;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateOps((prev) => ({
+        ...prev,
+        backupRunning: false,
+        backupsError: `执行热备失败：${message}`,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- POST /api/v1/ops/backups/run 异常: ${message}`);
+      return null;
+    }
+  }
+
+  async exportSnapshot(options: {
+    keyMode: SnapshotKeyMode;
+    passphrase?: string;
+    outputPath?: string;
+  }): Promise<SnapshotExportResponse | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    if (!runtime) {
+      store.updateOps((prev) => ({
+        ...prev,
+        snapshotExportError: '运行期配置尚未就绪，无法导出加密快照。',
+      }));
+      return null;
+    }
+    if (store.ops.snapshotExporting) {
+      return null;
+    }
+
+    const body: SnapshotExportRequest = {
+      key_mode: options.keyMode,
+    };
+    if (options.keyMode === 'passphrase' && options.passphrase) {
+      body.passphrase = options.passphrase;
+    }
+    const trimmedOutput = options.outputPath?.trim();
+    if (trimmedOutput) {
+      body.output_path = trimmedOutput;
+    }
+
+    const gen = this.generation;
+    store.updateOps((prev) => ({
+      ...prev,
+      snapshotExporting: true,
+      snapshotExportError: null,
+    }));
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/ops/snapshot/export`, {
+        method: 'POST',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeOpsHttpError(
+          'snapshot_export',
+          response.status,
+          await readJsonDetail(response),
+        );
+        useRuntimeStore.getState().updateOps((prev) => ({
+          ...prev,
+          snapshotExporting: false,
+          snapshotExportError: message,
+        }));
+        useRuntimeStore
+          .getState()
+          .appendLog(
+            'http',
+            `<- POST /api/v1/ops/snapshot/export 失败 (HTTP ${response.status}, mode=${options.keyMode})`,
+          );
+        return null;
+      }
+
+      const result = (await response.json()) as SnapshotExportResponse;
+      if (gen !== this.generation) {
+        return null;
+      }
+      useRuntimeStore.getState().updateOps((prev) => ({
+        ...prev,
+        snapshotExporting: false,
+        lastExport: result,
+        snapshotExportError: null,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- POST /api/v1/ops/snapshot/export (mode=${result.key_mode}, ver=${result.schema_ver}, file=${result.filename})`,
+        );
+      void this.fetchSystemStatus();
+      return result;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateOps((prev) => ({
+        ...prev,
+        snapshotExporting: false,
+        snapshotExportError: `导出加密快照异常：${message}`,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- POST /api/v1/ops/snapshot/export 异常: ${message}`);
+      return null;
+    }
+  }
+
+  async importSnapshot(options: {
+    inputPath: string;
+    passphrase?: string;
+    dryRun: boolean;
+  }): Promise<SnapshotImportResponse | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    if (!runtime) {
+      store.updateOps((prev) => ({
+        ...prev,
+        snapshotImportError: '运行期配置尚未就绪，无法导入加密快照。',
+      }));
+      return null;
+    }
+    if (store.ops.snapshotImporting) {
+      return null;
+    }
+
+    const body: SnapshotImportRequest = {
+      input_path: options.inputPath.trim(),
+      dry_run: options.dryRun,
+    };
+    if (options.passphrase && options.passphrase.length > 0) {
+      body.passphrase = options.passphrase;
+    }
+
+    const gen = this.generation;
+    store.updateOps((prev) => ({
+      ...prev,
+      snapshotImporting: true,
+      snapshotImportError: null,
+    }));
+
+    try {
+      const response = await fetch(`${runtime.config.http_base_url}/api/v1/ops/snapshot/import`, {
+        method: 'POST',
+        headers: {
+          [TOKEN_HEADER]: runtime.config.auth_token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeOpsHttpError(
+          'snapshot_import',
+          response.status,
+          await readJsonDetail(response),
+        );
+        useRuntimeStore.getState().updateOps((prev) => ({
+          ...prev,
+          snapshotImporting: false,
+          snapshotImportError: message,
+        }));
+        useRuntimeStore
+          .getState()
+          .appendLog(
+            'http',
+            `<- POST /api/v1/ops/snapshot/import 失败 (HTTP ${response.status}, dry_run=${options.dryRun})`,
+          );
+        return null;
+      }
+
+      const result = (await response.json()) as SnapshotImportResponse;
+      if (gen !== this.generation) {
+        return null;
+      }
+      useRuntimeStore.getState().updateOps((prev) => ({
+        ...prev,
+        snapshotImporting: false,
+        snapshotImportError: null,
+        lastImportPreview: options.dryRun ? result : null,
+        lastImportApplied: options.dryRun ? prev.lastImportApplied : result,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- POST /api/v1/ops/snapshot/import (dry_run=${result.dry_run}, ver=${result.schema_ver}, records=${result.total_records})`,
+        );
+
+      if (!options.dryRun) {
+        this.loadedChatPackGen = {};
+        const activeOrSelectedPack =
+          this.selectedChatPackId ?? useRuntimeStore.getState().snapshot?.active_pack_id ?? null;
+        const refreshes: Array<Promise<unknown>> = [
+          this.fetchTodayOverview(),
+          this.fetchRoutines(),
+          this.fetchSystemStatus(),
+          this.fetchBackups(),
+          this.fetchAiConfig(),
+        ];
+        if (activeOrSelectedPack && activeOrSelectedPack !== 'unavailable') {
+          refreshes.push(
+            this.fetchChatMessages(activeOrSelectedPack, {
+              mode: 'replace',
+              forceSelectionCheck: false,
+            }),
+          );
+        }
+        await Promise.all(refreshes);
+      }
+      return result;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateOps((prev) => ({
+        ...prev,
+        snapshotImporting: false,
+        snapshotImportError: `导入加密快照异常：${message}`,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- POST /api/v1/ops/snapshot/import 异常: ${message}`);
+      return null;
+    }
+  }
+
+  async exportDiagnostics(): Promise<DiagnosticsExportResponse | null> {
+    const runtime = this.resolved;
+    const store = useRuntimeStore.getState();
+    if (!runtime) {
+      store.updateOps((prev) => ({
+        ...prev,
+        diagnosticsError: '运行期配置尚未就绪，无法导出诊断包。',
+      }));
+      return null;
+    }
+    if (store.ops.diagnosticsExporting) {
+      return null;
+    }
+
+    const gen = this.generation;
+    store.updateOps((prev) => ({
+      ...prev,
+      diagnosticsExporting: true,
+      diagnosticsError: null,
+    }));
+
+    try {
+      const response = await fetch(
+        `${runtime.config.http_base_url}/api/v1/ops/diagnostics/export`,
+        {
+          method: 'POST',
+          headers: {
+            [TOKEN_HEADER]: runtime.config.auth_token,
+          },
+        },
+      );
+      if (gen !== this.generation) {
+        return null;
+      }
+      if (!response.ok) {
+        const message = describeOpsHttpError(
+          'diagnostics',
+          response.status,
+          await readJsonDetail(response),
+        );
+        useRuntimeStore.getState().updateOps((prev) => ({
+          ...prev,
+          diagnosticsExporting: false,
+          diagnosticsError: message,
+        }));
+        useRuntimeStore
+          .getState()
+          .appendLog(
+            'http',
+            `<- POST /api/v1/ops/diagnostics/export 失败 (HTTP ${response.status})`,
+          );
+        return null;
+      }
+
+      const result = (await response.json()) as DiagnosticsExportResponse;
+      if (gen !== this.generation) {
+        return null;
+      }
+      useRuntimeStore.getState().updateOps((prev) => ({
+        ...prev,
+        diagnosticsExporting: false,
+        lastDiagnostics: result,
+        diagnosticsError: null,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog(
+          'http',
+          `<- POST /api/v1/ops/diagnostics/export (files=${result.included_files.length}, bytes=${result.size_bytes})`,
+        );
+      return result;
+    } catch (error) {
+      if (gen !== this.generation) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      useRuntimeStore.getState().updateOps((prev) => ({
+        ...prev,
+        diagnosticsExporting: false,
+        diagnosticsError: `导出脱敏诊断包失败：${message}`,
+      }));
+      useRuntimeStore
+        .getState()
+        .appendLog('http', `<- POST /api/v1/ops/diagnostics/export 异常: ${message}`);
+      return null;
+    }
   }
 
   private async fetchHealth(gen: number, runtime: ResolvedWindowRuntime): Promise<boolean> {
@@ -2512,6 +3275,8 @@ class RuntimeSession {
           void this.fetchAiConfig();
           void this.fetchTodayOverview();
           void this.fetchRoutines();
+          void this.fetchSystemStatus();
+          void this.fetchBackups();
         }
         break;
       }
@@ -2604,10 +3369,19 @@ class RuntimeSession {
                 ...prev,
                 runtime_health: message.status,
                 kill_switch_mode: message.kill_switch_mode,
+                ...(message.kill_switch_mode === 'kill' ? { active_provider: 'l0_template' } : {}),
               }
             : prev,
         );
-        store.appendLog('ws-in', `<- system.health_changed (${message.status})`);
+        store.appendLog(
+          'ws-in',
+          `<- system.health_changed (${message.status}, mode=${message.kill_switch_mode})`,
+        );
+        if (runtime.windowRole === 'workbench') {
+          void this.fetchSystemStatus();
+          void this.fetchAiConfig();
+          void this.refreshHealth();
+        }
         break;
       }
       case 'pong': {

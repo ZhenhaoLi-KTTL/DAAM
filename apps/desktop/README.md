@@ -237,3 +237,40 @@ L:\DAAM\apps\desktop\src-tauri\target\debug\daam-desktop.exe
   - `cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline --features custom-protocol`（将最新 `apps/desktop/dist/` 嵌入 `daam-desktop.exe`）
 - **仍待真实交互桌面 (`WinSta0\Default`) 确认项**：
   - 已更新嵌入前端产物的 `daam-desktop.exe` 在交互桌面中点击打卡同步驱动独立 `pet_window` / `bubble_window` 原生弹窗显示与位置锚定，以及叠加既有待测的真实 Antigravity `live` 流式与 DPAPI 原生密钥环联调。
+
+## M1-S4 运行自救、加密快照与三窗重启重连（2026-12-08）
+
+基于 `9153e1e`（M1-S4 后端与 Tauri 托盘自救）及 `cec38e9`（M1-S3 前端），仅改动 `apps/desktop/src/**` 与本说明（严格遵守写权边界并保留工作区其余文档）：
+
+### 1. 界面设计、生命周期与安全隔离
+
+1. **三窗 `daam://runtime-restarted` 共享重连生命周期（[`App.tsx`](src/App.tsx)、[`desktopIpc.ts`](src/config/desktopIpc.ts)、[`opsState.ts`](src/ops/opsState.ts)、[`client.ts`](src/transport/client.ts)）**：
+   - 在共享入口 `App.tsx` 中通过 `subscribeRuntimeRestarted` 为每个窗口（`pet` / `bubble` / `workbench`）仅在 `isTauri()` 为真时注册一个 `@tauri-apps/api/event` 监听器（Chrome 直连模式零 Tauri IPC 调用，保持完全兼容）；`createAsyncEventSubscription` 确保在 React Strict Mode 下即使组件在异步 `listen()` 解析前提前卸载，也会立即执行 `unlisten` 并屏蔽迟到回调。
+   - 收到 `{ reason: "restart" | "safe_mode" }` 后调用 `RuntimeSession.handleRuntimeRestarted(reason)` 复用 `start()`：立即自增 `generation` 与各端点序列号、清空 `resolved` 与 `snapshot`/`systemStatus`、销毁旧 Socket 与定时器（彻底阻断旧会话在途 HTTP / WS 回调覆盖新会话状态），再通过 `get_runtime_config` 重新解析最新端口与令牌（即便端口未变仍重新握手），完成 `auth -> auth_ok -> window.ready -> state.snapshot`，自动刷新工作台状态并对未决聊天执行持久化历史对账；全程不刷新页面。
+2. **系统体检、物理总闸、热备与加密快照 UI（[`OpsHealthPanel.tsx`](src/components/OpsHealthPanel.tsx)、[`WorkbenchView.tsx`](src/components/WorkbenchView.tsx)）**：
+   - **系统状态与中文问题卡片**：`auth_ok` 与收到 `system.health_changed` 时自动拉取 `GET /api/v1/system/status`，展示运行健康度、`safe_mode`、`kill_switch_mode`、提供方、角色包、数据库 `user_version`、`device_id`、磁盘剩余空间、配额与用量、最近已验证热备，以及后端返回的中文问题卡片和恢复操作。
+   - **物理总闸**：接入 `PUT /api/v1/system/kill-switch`（`normal` / `dnd` / `kill`），提示并验证 `kill` 立即中止进行中的聊天（消费现有 `chat.done(cancelled)` 帧）并将新聊天路由到本地 L0 模板。
+   - **SQLite 热备与保留**：接入 `GET /api/v1/ops/backups` 与 `POST /api/v1/ops/backups/run`（`{ "kind": "manual" }`），展示服务端返回的 `14 天 / 6 个月`保留策略与 `quick_check` 校验结果，成功后刷新备份清单与系统状态。
+   - **AES-256-GCM 加密快照导出与导入**：导出支持 `master_key` 与 `passphrase`（8–256 位口令仅暂存组件局部内存，导出成功、切换模式或卸载即清零，绝不写入 `protocolLog`、Store 或浏览器存储）；导入支持 `exports/` 相对文件名或本机绝对路径，分离 **`预演检查 (dry_run)`** 与 **`确认合并导入`**，对 `409 schema_version_too_new` 与 `400` 解密/校验失败给出中文说明；确认合并后同步刷新今日日程、例程、系统状态、AI 用量及当前/后续切换角色的聊天历史。
+   - **脱敏诊断包**：接入 `POST /api/v1/ops/diagnostics/export`，展示返回 ZIP 路径、体积、清单并提供「复制路径」按钮（不可用时提示手动复制）。
+
+### 2. 验证结果区分（均零真实模型调用）
+
+- **纯函数单测（Node v24 `--experimental-strip-types --test`）**：
+  - 11 项全部通过（含本次新增 `opsState.ts` 5 项 + `todayState.ts` 3 项 + `chatState.ts` 3 项）：覆盖 `409 schema_version_too_new` / `400` / `503` 中文错误映射、字节与表计数格式化、`sanitizeRestartPayload` 校验，以及 `createAsyncEventSubscription` 在 Strict Mode 异步竞态下的早期卸载去重与清理。
+- **真实本地后端 + Vite + 无头 Chrome (CDP) 三阶段端到端实测**（`DAAM_LLM_MODE=replay`、`DAAM_KEYRING_BACKEND=memory`、隔离 `DAAM_DATA_DIR`）：
+  - **Phase A（运维 UI 全成功与失败路径）**：系统状态与保留策略（`14 天 / 6 个月`）、手动热备、总闸 `dnd -> kill`（聊天实测 0 轻调用走 L0 模板）`-> normal`、口令/主密钥快照导出（导出后口令清空、同名重复导出返回 `400`）、错误口令导入（`400`）、`schema_ver=99` 快照导入（`409 schema_version_too_new`）、`dry_run: true` 预演不落库后执行合并导入并自动刷新 Today 与 Chat 界面、脱敏诊断 ZIP 导出并核查 ZIP 及日志/存储零令牌、口令、任务隐私备注与聊天正文泄露。
+  - **Phase B（总闸实时打断流式聊天）**：在真实 `create_app` + 延迟合成流中发起伴侣聊天，流式输出中切入 `kill`，实测前端消费 `chat.done(cancelled)` 立即停止生成并展示本地模板降级状态。
+  - **Phase C（三窗同开托盘双重启无刷新重连 + 过期请求防覆盖）**：同时打开 `pet_window`、`bubble_window`、`workbench_window` 并注入真实 `@tauri-apps/api` 桥接：
+    1. 留存旧会话尚未返回的 `GET /api/v1/system/status` 响应；关闭旧后端，在**相同端口**以新令牌与 `DAAM_SAFE_MODE=1` 重启并触发 `daam://runtime-restarted (safe_mode)`——三窗均不刷新页面完成重连，工作台显示安全模式与问题卡片；随后释放旧会话延迟响应未覆盖新状态，新令牌执行手动备份成功。
+    2. 切往**新端口**、新令牌与 `DAAM_SAFE_MODE=0` 再次触发 `daam://runtime-restarted (restart)`——三窗无刷新重连并清除安全模式告警，随后新建任务与桌宠 `轻戳 -> 气泡显示` 跨窗联调均成功。
+- **静态门禁、生产包、Rust 构建与 10 轮真实 Tauri/WebView2 生命周期回归**（全部通过，退出码 `0`）：
+  - `pnpm --dir apps/desktop exec tsc --noEmit`
+  - `pnpm --dir apps/desktop run lint`
+  - `pnpm --dir apps/desktop run format:check`
+  - `pnpm --dir apps/desktop run build`（Vite 48 模块，扫描 `apps/desktop/dist` 零 `//localhost`、`DAAM_AUTH_TOKEN`、`__DAAM_DEV_CONFIG__`、`chrome-dev`、`18765`）
+  - `uv run --locked --offline --no-sync python scripts/check_invariants.py`（57 个生产源文件，`0 failures`：`backend` 24、`apps/desktop/src` 25、`apps/desktop/src-tauri` 8）
+  - `cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline --features custom-protocol`（嵌入最新 M1-S4 前端至 [daam-desktop.exe](src-tauri/target/debug/daam-desktop.exe)）
+  - `uv run --locked --offline --no-sync python scripts/test_m1_lifecycle.py`（嵌入最新前端产物的真实 Tauri/WebView2 10 轮循环：5 轮 `safe_mode=false` + 5 轮 `safe_mode=true` 全部退出且 WebView2 进程零残留，外加 Job 句柄关闭回收 3 进程通过）
+- **交互桌面总体验收待测**：
+  - 在 `WinSta0\Default` 正常交互桌面运行最新构建的 `daam-desktop.exe`，一次性总览体验 `priestess` 私有角色包切换与 `live` 对话、今日日程与打卡三窗弹窗、托盘实体菜单点击重启/安全模式重启/导出诊断包及原生 Windows DPAPI 密钥环读写。

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createInitialChatState, type ChatState } from '../chat/chatState';
 import type { RuntimeSourceMode } from '../config/runtimeConfig';
+import { createInitialOpsState, type OpsState } from '../ops/opsState';
 import { createInitialTodayState, type TodayState } from '../today/todayState';
 import type {
   AiConfigResponse,
@@ -101,6 +102,7 @@ interface RuntimeStoreState {
   fallbackProbeLoading: boolean;
   fallbackProbeResult: (TestFallbackResponse & { checkedAt: string }) | null;
   today: TodayState;
+  ops: OpsState;
   resetForConnect: (meta?: {
     sourceMode: RuntimeSourceMode;
     windowLabel: WindowLabel;
@@ -136,6 +138,7 @@ interface RuntimeStoreState {
   setFallbackProbeLoading: (loading: boolean) => void;
   setFallbackProbeResult: (result: (TestFallbackResponse & { checkedAt: string }) | null) => void;
   updateToday: (updater: (prev: TodayState) => TodayState) => void;
+  updateOps: (updater: (prev: OpsState) => OpsState) => void;
 }
 
 let nextLogId = 1;
@@ -173,6 +176,7 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
   fallbackProbeLoading: false,
   fallbackProbeResult: null,
   today: createInitialTodayState(),
+  ops: createInitialOpsState(),
 
   resetForConnect: (meta) =>
     set((state) => ({
@@ -183,6 +187,7 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
       runtimeSummary: meta ? meta.runtimeSummary : null,
       health: null,
       connectionId: null,
+      snapshot: null,
       lastFeedback: null,
       shutdownInfo: null,
       errorDetail: null,
@@ -190,11 +195,15 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
       switchingPackId: null,
       aiConfigError: null,
       chat:
-        state.chat.activeTurnId !== null || state.chat.submitting
+        state.chat.activeTurnId !== null ||
+        state.chat.submitting ||
+        Object.keys(state.chat.bufferedTurns).length > 0 ||
+        state.chat.needsReconcile
           ? {
               ...state.chat,
               activeTurnId: null,
               submitting: false,
+              bufferedTurns: {},
               needsReconcile: true,
             }
           : state.chat,
@@ -205,6 +214,25 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
         error: null,
         notice: null,
         mutatingKeys: {},
+      },
+      ops: {
+        ...state.ops,
+        systemStatus: null,
+        statusLoading: false,
+        statusError: null,
+        killSwitchSaving: false,
+        killSwitchError: null,
+        killSwitchNotice: null,
+        backupsLoading: false,
+        backupRunning: false,
+        backupsError: null,
+        backupNotice: null,
+        snapshotExporting: false,
+        snapshotExportError: null,
+        snapshotImporting: false,
+        snapshotImportError: null,
+        diagnosticsExporting: false,
+        diagnosticsError: null,
       },
     })),
 
@@ -332,5 +360,10 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
   updateToday: (updater) =>
     set((state) => ({
       today: updater(state.today),
+    })),
+
+  updateOps: (updater) =>
+    set((state) => ({
+      ops: updater(state.ops),
     })),
 }));

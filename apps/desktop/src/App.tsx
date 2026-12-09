@@ -4,6 +4,7 @@ import { DevRoleBar } from './components/DevRoleBar';
 import { PetView } from './components/PetView';
 import { StatusBadge } from './components/StatusBadge';
 import { WorkbenchView } from './components/WorkbenchView';
+import { subscribeRuntimeRestarted } from './config/desktopIpc';
 import { detectInitialWindowRole } from './config/runtimeConfig';
 import { useRuntimeStore } from './store/runtimeStore';
 import { runtimeSession } from './transport/client';
@@ -17,8 +18,12 @@ export function App() {
   const errorDetail = useRuntimeStore((s) => s.errorDetail);
 
   useEffect(() => {
+    const unsubscribeRestarted = subscribeRuntimeRestarted((payload) => {
+      void runtimeSession.handleRuntimeRestarted(payload.reason);
+    });
     void runtimeSession.start();
     return () => {
+      unsubscribeRestarted();
       runtimeSession.dispose();
     };
   }, []);
