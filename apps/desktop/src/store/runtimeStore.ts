@@ -1,5 +1,9 @@
 import { create } from 'zustand';
-import { createInitialChatState, type ChatState } from '../chat/chatState';
+import {
+  createInitialChatState,
+  finalizeOrphanedStreamingTurns,
+  type ChatState,
+} from '../chat/chatState';
 import type { RuntimeSourceMode } from '../config/runtimeConfig';
 import { createInitialOpsState, type OpsState } from '../ops/opsState';
 import { createInitialTodayState, type TodayState } from '../today/todayState';
@@ -179,62 +183,75 @@ export const useRuntimeStore = create<RuntimeStoreState>((set) => ({
   ops: createInitialOpsState(),
 
   resetForConnect: (meta) =>
-    set((state) => ({
-      phase: meta ? 'connecting' : 'initializing',
-      sourceMode: meta ? meta.sourceMode : state.sourceMode,
-      windowLabel: meta ? meta.windowLabel : state.windowLabel,
-      windowRole: meta ? meta.windowRole : state.windowRole,
-      runtimeSummary: meta ? meta.runtimeSummary : null,
-      health: null,
-      connectionId: null,
-      snapshot: null,
-      lastFeedback: null,
-      shutdownInfo: null,
-      errorDetail: null,
-      packsError: null,
-      switchingPackId: null,
-      aiConfigError: null,
-      chat:
+    set((state) => {
+      const hasStreamingBound = Object.values(state.chat.boundTurns).some(
+        (turn) => turn.status === 'streaming',
+      );
+      const shouldReconcileChat =
         state.chat.activeTurnId !== null ||
         state.chat.submitting ||
         Object.keys(state.chat.bufferedTurns).length > 0 ||
-        state.chat.needsReconcile
-          ? {
-              ...state.chat,
-              activeTurnId: null,
-              submitting: false,
-              bufferedTurns: {},
-              needsReconcile: true,
-            }
-          : state.chat,
-      today: {
-        ...state.today,
-        loading: false,
-        routinesLoading: false,
-        error: null,
-        notice: null,
-        mutatingKeys: {},
-      },
-      ops: {
-        ...state.ops,
-        systemStatus: null,
-        statusLoading: false,
-        statusError: null,
-        killSwitchSaving: false,
-        killSwitchError: null,
-        killSwitchNotice: null,
-        backupsLoading: false,
-        backupRunning: false,
-        backupsError: null,
-        backupNotice: null,
-        snapshotExporting: false,
-        snapshotExportError: null,
-        snapshotImporting: false,
-        snapshotImportError: null,
-        diagnosticsExporting: false,
-        diagnosticsError: null,
-      },
-    })),
+        state.chat.needsReconcile ||
+        hasStreamingBound;
+      const nextChat = shouldReconcileChat
+        ? {
+            ...finalizeOrphanedStreamingTurns(state.chat),
+            activeTurnId: null,
+            submitting: false,
+            bufferedTurns: {},
+            needsReconcile: true,
+          }
+        : state.chat;
+
+      return {
+        phase: meta ? 'connecting' : 'initializing',
+        sourceMode: meta ? meta.sourceMode : state.sourceMode,
+        windowLabel: meta ? meta.windowLabel : state.windowLabel,
+        windowRole: meta ? meta.windowRole : state.windowRole,
+        runtimeSummary: meta ? meta.runtimeSummary : null,
+        health: null,
+        unauthProbe: null,
+        connectionId: null,
+        snapshot: null,
+        lastFeedback: null,
+        shutdownInfo: null,
+        errorDetail: null,
+        packsError: null,
+        switchingPackId: null,
+        aiConfigError: null,
+        fallbackProbeLoading: false,
+        fallbackProbeResult: null,
+        chat: nextChat,
+        today: {
+          ...state.today,
+          loading: false,
+          routinesLoading: false,
+          error: null,
+          notice: null,
+          mutatingKeys: {},
+        },
+        ops: {
+          ...state.ops,
+          systemStatus: null,
+          statusLoading: false,
+          statusError: null,
+          killSwitchSaving: false,
+          killSwitchError: null,
+          killSwitchNotice: null,
+          backupsLoading: false,
+          backupRunning: false,
+          backupsError: null,
+          backupNotice: null,
+          snapshotExporting: false,
+          snapshotExportError: null,
+          snapshotImporting: false,
+          lastImportPreview: null,
+          snapshotImportError: null,
+          diagnosticsExporting: false,
+          diagnosticsError: null,
+        },
+      };
+    }),
 
   setPhase: (phase, errorDetail = null) =>
     set((state) => ({

@@ -544,7 +544,17 @@ export function OpsHealthPanel() {
               type="text"
               data-testid="snapshot-import-input"
               value={importInputPath}
-              onChange={(e) => setImportInputPath(e.target.value)}
+              onChange={(e) => {
+                setImportInputPath(e.target.value);
+                setImportLocalError(null);
+                if (ops.lastImportPreview || ops.snapshotImportError) {
+                  useRuntimeStore.getState().updateOps((prev) => ({
+                    ...prev,
+                    lastImportPreview: null,
+                    snapshotImportError: null,
+                  }));
+                }
+              }}
               placeholder="快照文件名或绝对路径（如 daam-xxx.json）"
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500"
             />
@@ -553,7 +563,17 @@ export function OpsHealthPanel() {
               autoComplete="current-password"
               data-testid="snapshot-import-passphrase"
               value={importPassphrase}
-              onChange={(e) => setImportPassphrase(e.target.value)}
+              onChange={(e) => {
+                setImportPassphrase(e.target.value);
+                setImportLocalError(null);
+                if (ops.lastImportPreview || ops.snapshotImportError) {
+                  useRuntimeStore.getState().updateOps((prev) => ({
+                    ...prev,
+                    lastImportPreview: null,
+                    snapshotImportError: null,
+                  }));
+                }
+              }}
               placeholder="若快照使用口令加密，请在此输入（本机主密钥模式留空）"
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
             />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { runtimeSession } from '../transport/client';
 
 interface AssetState {
@@ -12,9 +12,14 @@ export function usePackAssetUrl(
   enabled: boolean,
 ): AssetState & { markFailed: () => void } {
   const [state, setState] = useState<AssetState>({ url: null, failed: false });
+  const activeUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!enabled || !packId || !assetPath || packId === 'unavailable') {
+      if (activeUrlRef.current) {
+        URL.revokeObjectURL(activeUrlRef.current);
+        activeUrlRef.current = null;
+      }
       setState({ url: null, failed: false });
       return;
     }
@@ -23,6 +28,10 @@ export function usePackAssetUrl(
     let active = true;
     let objectUrl: string | null = null;
 
+    if (activeUrlRef.current) {
+      URL.revokeObjectURL(activeUrlRef.current);
+      activeUrlRef.current = null;
+    }
     setState({ url: null, failed: false });
 
     void runtimeSession
@@ -32,6 +41,7 @@ export function usePackAssetUrl(
           return;
         }
         objectUrl = URL.createObjectURL(blob);
+        activeUrlRef.current = objectUrl;
         setState({ url: objectUrl, failed: false });
       })
       .catch(() => {
@@ -46,12 +56,19 @@ export function usePackAssetUrl(
       controller.abort();
       if (objectUrl) {
         URL.revokeObjectURL(objectUrl);
+        if (activeUrlRef.current === objectUrl) {
+          activeUrlRef.current = null;
+        }
         objectUrl = null;
       }
     };
   }, [packId, assetPath, enabled]);
 
   const markFailed = useCallback(() => {
+    if (activeUrlRef.current) {
+      URL.revokeObjectURL(activeUrlRef.current);
+      activeUrlRef.current = null;
+    }
     setState((prev) => (prev.failed && prev.url === null ? prev : { url: null, failed: true }));
   }, []);
 

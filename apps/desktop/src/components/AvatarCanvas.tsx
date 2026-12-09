@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { usePackAssetUrl } from '../hooks/usePackAssetUrl';
 import type { AvatarState, CharacterPackManifest } from '../types/protocol';
 
@@ -39,27 +40,31 @@ export function AvatarCanvas({
 
   if (showAnimatedSprite && url) {
     const durationSec = stateAsset.frames / stateAsset.fps;
+    const stepCount = stateAsset.loop ? stateAsset.frames : Math.max(1, stateAsset.frames - 1);
+    const spriteEnd = stateAsset.loop
+      ? '-100%'
+      : `-${((stateAsset.frames - 1) / stateAsset.frames) * 100}%`;
+    const spriteStyle = {
+      width: `${stateAsset.frames * 100}%`,
+      height: '100%',
+      backgroundImage: `url(${url})`,
+      backgroundSize: '100% 100%',
+      backgroundRepeat: 'no-repeat',
+      imageRendering: 'pixelated',
+      '--daam-sprite-end': spriteEnd,
+      animationName: 'daam-sprite-strip',
+      animationDuration: `${durationSec}s`,
+      animationTimingFunction: `steps(${stepCount}, end)`,
+      animationIterationCount: stateAsset.loop ? 'infinite' : '1',
+      animationFillMode: stateAsset.loop ? 'none' : 'forwards',
+    } as CSSProperties;
     return (
       <div
         data-testid="avatar-sprite"
         className={`relative overflow-hidden rounded-lg border border-slate-700/60 bg-slate-950/60 ${boxSizeClass}`}
         aria-label={stateAsset.caption ?? avatarState}
       >
-        <div
-          style={{
-            width: `${stateAsset.frames * 100}%`,
-            height: '100%',
-            backgroundImage: `url(${url})`,
-            backgroundSize: '100% 100%',
-            backgroundRepeat: 'no-repeat',
-            imageRendering: 'pixelated',
-            animationName: 'daam-sprite-strip',
-            animationDuration: `${durationSec}s`,
-            animationTimingFunction: `steps(${stateAsset.frames}, end)`,
-            animationIterationCount: stateAsset.loop ? 'infinite' : '1',
-            animationFillMode: stateAsset.loop ? 'none' : 'forwards',
-          }}
-        />
+        <div style={spriteStyle} />
         <img src={url} alt="" onError={markFailed} className="hidden" />
       </div>
     );

@@ -273,4 +273,21 @@ L:\DAAM\apps\desktop\src-tauri\target\debug\daam-desktop.exe
   - `cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline --features custom-protocol`（嵌入最新 M1-S4 前端至 [daam-desktop.exe](src-tauri/target/debug/daam-desktop.exe)）
   - `uv run --locked --offline --no-sync python scripts/test_m1_lifecycle.py`（嵌入最新前端产物的真实 Tauri/WebView2 10 轮循环：5 轮 `safe_mode=false` + 5 轮 `safe_mode=true` 全部退出且 WebView2 进程零残留，外加 Job 句柄关闭回收 3 进程通过）
 - **交互桌面总体验收待测**：
-  - 在 `WinSta0\Default` 正常交互桌面运行最新构建的 `daam-desktop.exe`，一次性总览体验 `priestess` 私有角色包切换与 `live` 对话、今日日程与打卡三窗弹窗、托盘实体菜单点击重启/安全模式重启/导出诊断包及原生 Windows DPAPI 密钥环读写。
+  - 在 `WinSta0\Default` 正常交互桌面运行最新构建的 `daam-desktop.exe`，一次性总览体验 `<private-pack>` 私有角色包切换与 `live` 对话、今日日程与打卡三窗弹窗、托盘实体菜单点击重启/安全模式重启/导出诊断包及原生 Windows DPAPI 密钥环读写。
+
+## M1 盲审团前端单轮收口（`B5`–`B7` 与低风险 `NIT`，2026-12-09）
+
+对应 `f63c7be` 基线上的五席盲审团前端 `BLOCKER` 收口（严格限于 `apps/desktop/src/**` 与本说明，后端/Rust `B1`–`B4` 交由 `codex` 串行收口后再统一重嵌 `custom-protocol` 与跑 10 轮生命周期）：
+
+- **B5（停止 AI 配置失败轮询死循环）**：[`AiSettingsPanel.tsx`](src/components/AiSettingsPanel.tsx) 对齐 [`OpsHealthPanel.tsx`](src/components/OpsHealthPanel.tsx)，通过 `connectionId` 记录与 `!aiConfigError` 拦截失败重拉，并在 `validateFallbackUrl` 增加 512 字符上限校验；[`client.ts`](src/transport/client.ts) 为 `fetchAiConfig` 增加 `aiConfigSeq` 序号与 `401`/`403` 立即切 `auth_failed` 停止逻辑，为 `testAiFallback` 增加客户端在途并发锁。
+- **B6（防止已达标习惯被请假盾/跳过覆盖）**：[`HabitCardsSection.tsx`](src/components/HabitCardsSection.tsx) 在 `disableShield` 与 `disableSkip` 中纳入 `summary.completed_today`，已达标当日禁止误点「使用请假盾」或「今日跳过」覆盖同一主键，并提供中文禁用提示。
+- **B7（消除对话跨代与孤儿流状态撕裂）**：[`client.ts`](src/transport/client.ts) 为 `this.submittingTurn = false` 增加 `gen === this.generation` 保护，引入 `getCurrentActivePackId()` 与 `chatFetchSeqByPack` 统一当前活跃包并阻止重启/导入错包覆盖，为 `409` 孤儿进行中轮次敞开 `needsReconcile` 对账恢复；[`ChatPanel.tsx`](src/components/ChatPanel.tsx) 简化选包副作用并实时提示超 4000 字告警；[`chatState.ts`](src/chat/chatState.ts) 与 [`runtimeStore.ts`](src/store/runtimeStore.ts) 新增 `finalizeOrphanedStreamingTurns`，并在 `resetForConnect`/`reconcileChat` 中清理未落库或残余的 `streaming` 幽灵气泡与上一会话探测/预演残留。
+- **低风险前端 `NIT` 收口**：[`client.ts`](src/transport/client.ts) 优先读取 `body.code ?? body.detail`、在 `reconcileFinishedTurn` 同步刷新 `fetchSystemStatus()` 并在导入失败时清零预演结果；[`OpsHealthPanel.tsx`](src/components/OpsHealthPanel.tsx) 修改导入输入/口令即清零旧预演与错误；[`BubbleView.tsx`](src/components/BubbleView.tsx) 仅在曾展示 `active_bubble` 时自动隐藏（防止「同步状态」关闭托盘手动打开的空气泡）、移除硬编码 `text-slate-100` 以遵循 `manifest.theme.text_color`、增加内滚容器防 `>480px` 裁剪；[`AvatarCanvas.tsx`](src/components/AvatarCanvas.tsx) 与 [`index.css`](src/index.css) 修正非循环 `css_sprite` 末帧 `translateX`；[`usePackAssetUrl.ts`](src/hooks/usePackAssetUrl.ts) 在 `markFailed` 立即 `revokeObjectURL`；并清理上方追踪文档中的私有包名提及。
+
+### 验证结果（均在当前收口代码后实测，零真实模型调用）
+
+- `node --experimental-strip-types --test`（纯函数单测）：`12/12` 通过（含新增 `finalizeOrphanedStreamingTurns` 空草稿剔除与部分文本转错误态测试）。
+- 真实后端 + Vite + 无头 Chrome CDP：
+  - `run_m1_s4_e2e.py`：Phase A1–A5、Phase B、Phase C1–C2 全通过（`15s`）。
+  - `verify_b5_b6_e2e.py`：`B5` 实测 `/api/v1/ai/config` 返回 `503` 时停留 1.5s 仅发起 `1` 次请求（`0` 死循环）、手动点击恢复单次请求、`401` 立即切 `auth_failed` 停手；`B6` 实测单次习惯打卡达标后「使用请假盾」与「今日跳过」同步禁用且数据库保持 `check_in`。
+- 静态与构建门禁：`pnpm --dir apps/desktop exec tsc --noEmit`、`pnpm --dir apps/desktop run lint`、`pnpm --dir apps/desktop run format:check`、`pnpm --dir apps/desktop run build`（Vite 48 模块 + `dist/` 零禁串扫描）及 `uv run --locked --offline --no-sync python scripts/check_invariants.py` 均通过。

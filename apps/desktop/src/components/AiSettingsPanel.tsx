@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { describeAiReason } from '../chat/chatState';
 import { useRuntimeStore } from '../store/runtimeStore';
 import { runtimeSession } from '../transport/client';
@@ -8,6 +8,9 @@ function validateFallbackUrl(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) {
     return null;
+  }
+  if (trimmed.length > 512) {
+    return '备用接口地址长度不能超过 512 个字符。';
   }
   try {
     const parsed = new URL(trimmed);
@@ -25,6 +28,7 @@ function validateFallbackUrl(value: string): string | null {
 
 export function AiSettingsPanel() {
   const phase = useRuntimeStore((s) => s.phase);
+  const connectionId = useRuntimeStore((s) => s.connectionId);
   const health = useRuntimeStore((s) => s.health);
   const snapshot = useRuntimeStore((s) => s.snapshot);
   const aiConfig = useRuntimeStore((s) => s.aiConfig);
@@ -42,12 +46,22 @@ export function AiSettingsPanel() {
   const [dirty, setDirty] = useState(false);
   const [formValidationError, setFormValidationError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const autoFetchedConnRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (phase === 'connected' && !aiConfig && !aiConfigLoading) {
+    if (phase !== 'connected') {
+      return;
+    }
+    if (
+      !aiConfig &&
+      !aiConfigLoading &&
+      !aiConfigError &&
+      autoFetchedConnRef.current !== connectionId
+    ) {
+      autoFetchedConnRef.current = connectionId;
       void runtimeSession.fetchAiConfig();
     }
-  }, [phase, aiConfig, aiConfigLoading]);
+  }, [phase, connectionId, aiConfig, aiConfigLoading, aiConfigError]);
 
   useEffect(() => {
     if (!aiConfig || dirty) {

@@ -27,6 +27,7 @@ export function BubbleView() {
   const bubbleSyncSeq = useRuntimeStore((s) => s.bubbleSyncSeq);
 
   const cardRef = useRef<HTMLElement | null>(null);
+  const hadActiveBubbleRef = useRef(false);
 
   useEffect(() => {
     if (windowRole !== 'bubble' || bubbleSyncSeq === 0) {
@@ -34,9 +35,14 @@ export function BubbleView() {
     }
     const active = useRuntimeStore.getState().snapshot?.active_bubble ?? null;
     if (!active) {
-      void syncBubbleAnchor({ visible: false });
+      if (hadActiveBubbleRef.current) {
+        hadActiveBubbleRef.current = false;
+        void syncBubbleAnchor({ visible: false });
+      }
       return;
     }
+
+    hadActiveBubbleRef.current = true;
 
     const frame = window.requestAnimationFrame(() => {
       const el = cardRef.current;
@@ -77,7 +83,7 @@ export function BubbleView() {
     <main
       ref={cardRef}
       data-testid="bubble-window-view"
-      className="flex min-h-[120px] w-full max-w-[330px] flex-col justify-between rounded-xl border p-3 shadow-lg"
+      className="flex max-h-full min-h-[120px] w-full max-w-[330px] flex-col justify-between rounded-xl border p-3 shadow-lg"
       style={{
         backgroundColor: manifest.theme.surface_color,
         color: manifest.theme.text_color,
@@ -101,11 +107,8 @@ export function BubbleView() {
         <StatusBadge phase={phase} compact />
       </div>
 
-      <section className="my-2 space-y-1">
-        <p
-          data-testid="bubble-message"
-          className="break-words text-xs leading-relaxed text-slate-100"
-        >
+      <section className="my-2 min-h-0 flex-1 space-y-1 overflow-y-auto">
+        <p data-testid="bubble-message" className="break-words text-xs leading-relaxed">
           {activeBubble ? activeBubble.text : fallbackText}
         </p>
         {lastFeedback && (

@@ -189,8 +189,12 @@ export function HabitCardsSection({ effectiveDate }: HabitCardsSectionProps) {
             const disablePrimary =
               !connected || slotBusy || (!isMultiCount && summary.completed_today);
             const disableShield =
-              !connected || slotBusy || hasShieldToday || summary.weekly_shields_remaining <= 0;
-            const disableSkip = !connected || slotBusy || hasSkipToday;
+              !connected ||
+              slotBusy ||
+              summary.completed_today ||
+              hasShieldToday ||
+              summary.weekly_shields_remaining <= 0;
+            const disableSkip = !connected || slotBusy || summary.completed_today || hasSkipToday;
 
             return (
               <article
@@ -334,6 +338,7 @@ export function HabitCardsSection({ effectiveDate }: HabitCardsSectionProps) {
                     type="button"
                     data-testid={`habit-shield-${routine.slug}`}
                     disabled={disableShield}
+                    title={summary.completed_today ? '今日已达标，无需使用请假盾' : undefined}
                     onClick={() =>
                       void runtimeSession.submitHabitCheckIn({
                         routine,
@@ -356,6 +361,7 @@ export function HabitCardsSection({ effectiveDate }: HabitCardsSectionProps) {
                     type="button"
                     data-testid={`habit-skip-${routine.slug}`}
                     disabled={disableSkip}
+                    title={summary.completed_today ? '今日已达标，不可覆盖为跳过' : undefined}
                     onClick={() =>
                       void runtimeSession.submitHabitCheckIn({
                         routine,

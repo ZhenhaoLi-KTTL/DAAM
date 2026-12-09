@@ -71,7 +71,6 @@ export function ChatPanel() {
   const [modeOverride, setModeOverride] = useState<ChatTurnModeOverride>('auto');
   const [localValidationError, setLocalValidationError] = useState<string | null>(null);
 
-  const lastLoadedRef = useRef<{ packId: string; connectionId: string | null } | null>(null);
   const listBottomRef = useRef<HTMLDivElement | null>(null);
 
   const activePackId = snapshot?.active_pack_id ?? activeManifest?.id ?? null;
@@ -96,12 +95,6 @@ export function ChatPanel() {
   useEffect(() => {
     if (phase !== 'connected' || !activePackId || activePackId === 'unavailable') {
       runtimeSession.selectChatPack(null);
-      return;
-    }
-    const prev = lastLoadedRef.current;
-    lastLoadedRef.current = { packId: activePackId, connectionId };
-    if (prev && prev.packId === activePackId && prev.connectionId !== connectionId) {
-      void runtimeSession.fetchChatMessages(activePackId, { mode: 'replace' });
       return;
     }
     runtimeSession.selectChatPack(activePackId);
@@ -416,6 +409,11 @@ export function ChatPanel() {
             <span className={draft.length > MAX_MESSAGE_CHARS ? 'text-rose-300' : 'text-slate-400'}>
               {draft.length} / {MAX_MESSAGE_CHARS}
             </span>
+            {draft.length > MAX_MESSAGE_CHARS && (
+              <span data-testid="chat-length-warning" className="text-rose-300">
+                超出 {MAX_MESSAGE_CHARS} 字上限，请精简后再发送。
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

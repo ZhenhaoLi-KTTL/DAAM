@@ -262,7 +262,7 @@ export function applyHistoryPage(
       ? mergeChronologicalMessages([], response.messages)
       : mergeChronologicalMessages(existing.messages, response.messages);
 
-  const hasMore = mode === 'replace' ? response.has_more : response.has_more;
+  const hasMore = response.has_more;
 
   const persistedIds = new Set(messages.map((item) => item.id));
   const nextBoundTurns: Record<string, BoundTurn> = {};
@@ -406,6 +406,38 @@ export function bufferOrApplyChatDone(state: ChatState, frame: ChatDoneFrame): C
     ...state,
     bufferedTurns: nextBuffered,
     nextBufferSeq: state.nextBufferSeq + 1,
+  };
+}
+
+export function finalizeOrphanedStreamingTurns(
+  state: ChatState,
+  reason = 'runtime_error',
+): ChatState {
+  const entries = Object.entries(state.boundTurns);
+  const hasStreaming = entries.some(([, bound]) => bound.status === 'streaming');
+  if (!hasStreaming) {
+    return state;
+  }
+  const nextBoundTurns: Record<string, BoundTurn> = {};
+  for (const [turnId, bound] of entries) {
+    if (bound.status !== 'streaming') {
+      nextBoundTurns[turnId] = bound;
+      continue;
+    }
+    if (bound.assembledText.length === 0) {
+      continue;
+    }
+    nextBoundTurns[turnId] = {
+      ...bound,
+      status: 'error',
+      fallbackReason: bound.fallbackReason ?? reason,
+      cancelling: false,
+      completedAt: bound.completedAt ?? new Date().toISOString(),
+    };
+  }
+  return {
+    ...state,
+    boundTurns: nextBoundTurns,
   };
 }
 

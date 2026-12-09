@@ -3,6 +3,7 @@ import {
   bindAcceptedTurn,
   bufferOrApplyChatDelta,
   bufferOrApplyChatDone,
+  finalizeOrphanedStreamingTurns,
   markTurnCancelling,
   setPackBucketError,
   setPackBucketLoading,
@@ -99,9 +100,14 @@ async function extractErrorDetail(response: Response, fallback: string): Promise
 
 async function readJsonDetail(response: Response): Promise<string> {
   try {
-    const body = (await response.json()) as { detail?: string };
-    if (body && typeof body.detail === 'string') {
-      return body.detail.trim();
+    const body = (await response.json()) as { code?: unknown; detail?: unknown };
+    const code = typeof body?.code === 'string' ? body.code.trim() : '';
+    if (code) {
+      return code;
+    }
+    const detail = typeof body?.detail === 'string' ? body.detail.trim() : '';
+    if (detail) {
+      return detail;
     }
   } catch {
     // Ignore non-JSON error responses.
@@ -141,16 +147,28 @@ class RuntimeSession {
   private routinesSeq = 0;
   private systemStatusSeq = 0;
   private backupsSeq = 0;
+  private aiConfigSeq = 0;
   private todayRefreshTimer: number | null = null;
   private pendingRoutineRefresh = false;
   private chatSelectionSeq = 0;
+  private chatFetchSeqByPack: Record<string, number> = {};
   private selectedChatPackId: string | null = null;
   private loadedChatPackGen: Record<string, number> = {};
   private submittingTurn = false;
+  private fallbackProbeInFlight = false;
   private pendingReconnectReconcile = false;
   private requestSeq = 1;
   private shutdownSeen = false;
   private shutdownTimer: number | null = null;
+
+  private getCurrentActivePackId(): string | null {
+    const store = useRuntimeStore.getState();
+    const candidate = store.snapshot?.active_pack_id ?? store.activeManifest?.id ?? null;
+    if (candidate && candidate !== 'unavailable') {
+      return candidate;
+    }
+    return null;
+  }
 
   async start(options?: { restartReason?: RuntimeRestartReason }): Promise<void> {
     const gen = ++this.generation;
@@ -159,8 +177,11 @@ class RuntimeSession {
     this.routinesSeq += 1;
     this.systemStatusSeq += 1;
     this.backupsSeq += 1;
+    this.aiConfigSeq += 1;
+    this.chatFetchSeqByPack = {};
     this.loadedChatPackGen = {};
     this.submittingTurn = false;
+    this.fallbackProbeInFlight = false;
     this.pendingReconnectReconcile = false;
     this.resolved = null;
     this.teardownSocket();
@@ -266,7 +287,10 @@ class RuntimeSession {
     this.routinesSeq += 1;
     this.systemStatusSeq += 1;
     this.backupsSeq += 1;
+    this.aiConfigSeq += 1;
+    this.chatFetchSeqByPack = {};
     this.submittingTurn = false;
+    this.fallbackProbeInFlight = false;
     this.pendingReconnectReconcile = false;
     this.teardownSocket();
     this.resolved = null;
@@ -555,7 +579,7 @@ class RuntimeSession {
   selectChatPack(packId: string | null): void {
     this.chatSelectionSeq += 1;
     this.selectedChatPackId = packId;
-    if (packId && packId !== 'unavailable' && this.resolved) {
+    if (packId && packId !== 'unavailable' && this.resolved && !this.pendingReconnectReconcile) {
       const store = useRuntimeStore.getState();
       const bucket = store.chat.byPack[packId];
       const alreadyLoaded =
@@ -584,6 +608,8 @@ class RuntimeSession {
 
     const gen = this.generation;
     const selectionSeq = this.chatSelectionSeq;
+    const packSeq = (this.chatFetchSeqByPack[packId] ?? 0) + 1;
+    this.chatFetchSeqByPack[packId] = packSeq;
     const mode = options?.mode ?? 'replace';
     const limit = options?.limit ?? 40;
     const loadingKind = mode === 'prepend' ? 'older' : 'initial';
@@ -604,7 +630,7 @@ class RuntimeSession {
           [TOKEN_HEADER]: runtime.config.auth_token,
         },
       });
-      if (gen !== this.generation) {
+      if (gen !== this.generation || this.chatFetchSeqByPack[packId] !== packSeq) {
         return false;
       }
       if (!response.ok) {
@@ -614,13 +640,16 @@ class RuntimeSession {
       }
 
       const parsed: unknown = await response.json();
-      if (gen !== this.generation) {
+      if (gen !== this.generation || this.chatFetchSeqByPack[packId] !== packSeq) {
         return false;
       }
+      const currentActivePack = this.getCurrentActivePackId();
       if (
         options?.forceSelectionCheck !== false &&
-        selectionSeq !== this.chatSelectionSeq &&
-        this.selectedChatPackId !== packId
+        ((currentActivePack !== null && currentActivePack !== packId) ||
+          (selectionSeq !== this.chatSelectionSeq &&
+            this.selectedChatPackId !== null &&
+            this.selectedChatPackId !== packId))
       ) {
         useRuntimeStore
           .getState()
@@ -653,7 +682,7 @@ class RuntimeSession {
         );
       return true;
     } catch (error) {
-      if (gen !== this.generation) {
+      if (gen !== this.generation || this.chatFetchSeqByPack[packId] !== packSeq) {
         return false;
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -722,12 +751,14 @@ class RuntimeSession {
 
       if (response.status === 409) {
         const rawDetail = await extractErrorDetail(response, '会话忙或当前无有效角色包');
-        const friendly = rawDetail.includes('No valid character pack')
+        const noPack = rawDetail.includes('No valid character pack');
+        const friendly = noPack
           ? '当前没有激活的有效角色包，请先选择可用角色包后再试。'
-          : '桌面会话当前已有正在生成的回复，请等待完成或先点击停止生成。';
+          : '桌面会话当前已有正在生成的回复，请等待完成、停止生成或先同步持久化历史。';
         useRuntimeStore.getState().updateChat((prev) => ({
           ...prev,
           submitting: false,
+          needsReconcile: !noPack && prev.activeTurnId === null ? true : prev.needsReconcile,
           submitError: friendly,
         }));
         useRuntimeStore
@@ -823,9 +854,11 @@ class RuntimeSession {
       useRuntimeStore.getState().appendLog('http', `<- POST /api/v1/chat/turns 异常: ${errText}`);
       return { ok: false, ambiguous: true, error: messageText };
     } finally {
-      this.submittingTurn = false;
-      if (gen === this.generation && useRuntimeStore.getState().chat.submitting) {
-        useRuntimeStore.getState().updateChat((prev) => ({ ...prev, submitting: false }));
+      if (gen === this.generation) {
+        this.submittingTurn = false;
+        if (useRuntimeStore.getState().chat.submitting) {
+          useRuntimeStore.getState().updateChat((prev) => ({ ...prev, submitting: false }));
+        }
       }
     }
   }
@@ -918,9 +951,7 @@ class RuntimeSession {
 
   async reconcileChat(packId?: string | null): Promise<boolean> {
     const gen = this.generation;
-    const store = useRuntimeStore.getState();
-    const targetPackId =
-      packId ?? this.selectedChatPackId ?? store.snapshot?.active_pack_id ?? null;
+    const targetPackId = packId ?? this.getCurrentActivePackId() ?? this.selectedChatPackId ?? null;
     const validPack = Boolean(targetPackId && targetPackId !== 'unavailable');
     const historyOk =
       validPack && targetPackId
@@ -935,7 +966,7 @@ class RuntimeSession {
     }
     if (historyOk) {
       useRuntimeStore.getState().updateChat((prev) => ({
-        ...prev,
+        ...finalizeOrphanedStreamingTurns(prev),
         needsReconcile: false,
         submitting: false,
         submitError: null,
@@ -946,9 +977,11 @@ class RuntimeSession {
   }
 
   private async reconcileFinishedTurn(characterId: string): Promise<void> {
-    const viewingPack =
-      this.selectedChatPackId ?? useRuntimeStore.getState().snapshot?.active_pack_id ?? null;
+    const viewingPack = this.getCurrentActivePackId() ?? this.selectedChatPackId ?? null;
     const tasks: Array<Promise<unknown>> = [this.fetchAiConfig(), this.refreshHealth()];
+    if (this.resolved?.windowRole === 'workbench') {
+      tasks.push(this.fetchSystemStatus());
+    }
     if (viewingPack === characterId) {
       tasks.push(
         this.fetchChatMessages(characterId, { mode: 'replace', forceSelectionCheck: false }),
@@ -963,6 +996,7 @@ class RuntimeSession {
       return null;
     }
     const gen = this.generation;
+    const seq = ++this.aiConfigSeq;
     const store = useRuntimeStore.getState();
     store.setAiConfigLoading(true);
 
@@ -973,7 +1007,16 @@ class RuntimeSession {
           [TOKEN_HEADER]: runtime.config.auth_token,
         },
       });
-      if (gen !== this.generation) {
+      if (gen !== this.generation || seq !== this.aiConfigSeq) {
+        return null;
+      }
+      if (response.status === 401 || response.status === 403) {
+        const message = '认证令牌失效或无权访问 AI 配置，请检查配置并重启 DAAM。';
+        useRuntimeStore.getState().setAiConfigError(message);
+        useRuntimeStore.getState().setPhase('auth_failed', message);
+        useRuntimeStore
+          .getState()
+          .appendLog('http', `<- GET /api/v1/ai/config 被拒绝 (${response.status})`);
         return null;
       }
       if (!response.ok) {
@@ -982,7 +1025,7 @@ class RuntimeSession {
         );
       }
       const cfg = parseAiConfigResponse(await response.json());
-      if (gen !== this.generation) {
+      if (gen !== this.generation || seq !== this.aiConfigSeq) {
         return null;
       }
       useRuntimeStore.getState().setAiConfig(cfg);
@@ -995,7 +1038,7 @@ class RuntimeSession {
         );
       return cfg;
     } catch (error) {
-      if (gen !== this.generation) {
+      if (gen !== this.generation || seq !== this.aiConfigSeq) {
         return null;
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -1003,7 +1046,7 @@ class RuntimeSession {
       useRuntimeStore.getState().appendLog('http', `<- GET /api/v1/ai/config 失败: ${message}`);
       return null;
     } finally {
-      if (gen === this.generation) {
+      if (gen === this.generation && seq === this.aiConfigSeq) {
         useRuntimeStore.getState().setAiConfigLoading(false);
       }
     }
@@ -1065,6 +1108,7 @@ class RuntimeSession {
       if (gen !== this.generation) {
         return { ok: false, error: '连接已切换' };
       }
+      this.aiConfigSeq += 1;
       useRuntimeStore.getState().setAiConfig(cfg);
       useRuntimeStore.getState().setAiConfigError(null);
       useRuntimeStore
@@ -1096,8 +1140,12 @@ class RuntimeSession {
       store.setAiConfigError('运行期配置尚未就绪，无法测试备用通道。');
       return null;
     }
+    if (this.fallbackProbeInFlight || store.fallbackProbeLoading) {
+      return null;
+    }
 
     const gen = this.generation;
+    this.fallbackProbeInFlight = true;
     store.setFallbackProbeLoading(true);
     store.setAiConfigError(null);
 
@@ -1158,6 +1206,7 @@ class RuntimeSession {
       return null;
     } finally {
       if (gen === this.generation) {
+        this.fallbackProbeInFlight = false;
         useRuntimeStore.getState().setFallbackProbeLoading(false);
       }
     }
@@ -2868,6 +2917,7 @@ class RuntimeSession {
         useRuntimeStore.getState().updateOps((prev) => ({
           ...prev,
           snapshotImporting: false,
+          lastImportPreview: null,
           snapshotImportError: message,
         }));
         useRuntimeStore
@@ -2900,7 +2950,7 @@ class RuntimeSession {
       if (!options.dryRun) {
         this.loadedChatPackGen = {};
         const activeOrSelectedPack =
-          this.selectedChatPackId ?? useRuntimeStore.getState().snapshot?.active_pack_id ?? null;
+          this.getCurrentActivePackId() ?? this.selectedChatPackId ?? null;
         const refreshes: Array<Promise<unknown>> = [
           this.fetchTodayOverview(),
           this.fetchRoutines(),
@@ -2927,6 +2977,7 @@ class RuntimeSession {
       useRuntimeStore.getState().updateOps((prev) => ({
         ...prev,
         snapshotImporting: false,
+        lastImportPreview: null,
         snapshotImportError: `导入加密快照异常：${message}`,
       }));
       useRuntimeStore
@@ -3309,7 +3360,11 @@ class RuntimeSession {
           (this.pendingReconnectReconcile || useRuntimeStore.getState().chat.needsReconcile)
         ) {
           this.pendingReconnectReconcile = false;
-          void this.reconcileChat(this.selectedChatPackId ?? message.active_pack_id);
+          void this.reconcileChat(
+            message.active_pack_id !== 'unavailable'
+              ? message.active_pack_id
+              : this.getCurrentActivePackId(),
+          );
         }
         break;
       }
@@ -3456,8 +3511,9 @@ class RuntimeSession {
           void this.reconcileFinishedTurn(boundBefore.characterId);
         } else if (!this.submittingTurn && runtime.windowRole === 'workbench') {
           void this.fetchAiConfig();
-          if (this.selectedChatPackId && this.selectedChatPackId !== 'unavailable') {
-            void this.fetchChatMessages(this.selectedChatPackId, { mode: 'replace' });
+          const currentPack = this.getCurrentActivePackId() ?? this.selectedChatPackId;
+          if (currentPack && currentPack !== 'unavailable') {
+            void this.fetchChatMessages(currentPack, { mode: 'replace' });
           }
         }
         break;
