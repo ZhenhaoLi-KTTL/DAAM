@@ -138,7 +138,7 @@ function parseAiConfigResponse(parsed: unknown): AiConfigResponse {
   return c as AiConfigResponse;
 }
 
-class RuntimeSession {
+export class RuntimeSession {
   private socket: WebSocket | null = null;
   private resolved: ResolvedWindowRuntime | null = null;
   private generation = 0;
@@ -151,9 +151,23 @@ class RuntimeSession {
   private todayRefreshTimer: number | null = null;
   private pendingRoutineRefresh = false;
   private chatSelectionSeq = 0;
-  private chatFetchSeqByPack: Record<string, number> = {};
+  private chatReplaceSeqByPack: Record<string, number> = {};
+  private chatPrependSeqByPack: Record<string, number> = {};
+  private inFlightReplaceFetchByPack: Record<
+    string,
+    { gen: number; seq: number; promise: Promise<boolean> }
+  > = {};
+  private lastSucceededChatReplaceSeqByPack: Record<string, { gen: number; seq: number }> = {};
+  private activeReconcile: {
+    gen: number;
+    packId: string | null;
+    submitEpoch: number;
+    promise: Promise<boolean>;
+  } | null = null;
   private selectedChatPackId: string | null = null;
   private loadedChatPackGen: Record<string, number> = {};
+  private boundTurnGenById: Record<string, number> = {};
+  private chatSubmitEpoch = 0;
   private submittingTurn = false;
   private fallbackProbeInFlight = false;
   private pendingReconnectReconcile = false;
@@ -178,8 +192,13 @@ class RuntimeSession {
     this.systemStatusSeq += 1;
     this.backupsSeq += 1;
     this.aiConfigSeq += 1;
-    this.chatFetchSeqByPack = {};
+    this.chatReplaceSeqByPack = {};
+    this.chatPrependSeqByPack = {};
+    this.inFlightReplaceFetchByPack = {};
+    this.lastSucceededChatReplaceSeqByPack = {};
+    this.activeReconcile = null;
     this.loadedChatPackGen = {};
+    this.boundTurnGenById = {};
     this.submittingTurn = false;
     this.fallbackProbeInFlight = false;
     this.pendingReconnectReconcile = false;
@@ -288,7 +307,12 @@ class RuntimeSession {
     this.systemStatusSeq += 1;
     this.backupsSeq += 1;
     this.aiConfigSeq += 1;
-    this.chatFetchSeqByPack = {};
+    this.chatReplaceSeqByPack = {};
+    this.chatPrependSeqByPack = {};
+    this.inFlightReplaceFetchByPack = {};
+    this.lastSucceededChatReplaceSeqByPack = {};
+    this.activeReconcile = null;
+    this.boundTurnGenById = {};
     this.submittingTurn = false;
     this.fallbackProbeInFlight = false;
     this.pendingReconnectReconcile = false;
@@ -579,7 +603,21 @@ class RuntimeSession {
   selectChatPack(packId: string | null): void {
     this.chatSelectionSeq += 1;
     this.selectedChatPackId = packId;
-    if (packId && packId !== 'unavailable' && this.resolved && !this.pendingReconnectReconcile) {
+    if (packId && packId !== 'unavailable' && this.resolved) {
+      if (this.pendingReconnectReconcile) {
+        return;
+      }
+      if (
+        this.activeReconcile &&
+        this.activeReconcile.gen === this.generation &&
+        (this.activeReconcile.packId === packId || this.activeReconcile.packId === null)
+      ) {
+        return;
+      }
+      const inFlightReplace = this.inFlightReplaceFetchByPack[packId];
+      if (inFlightReplace && inFlightReplace.gen === this.generation) {
+        return;
+      }
       const store = useRuntimeStore.getState();
       const bucket = store.chat.byPack[packId];
       const alreadyLoaded =
@@ -608,18 +646,63 @@ class RuntimeSession {
 
     const gen = this.generation;
     const selectionSeq = this.chatSelectionSeq;
-    const packSeq = (this.chatFetchSeqByPack[packId] ?? 0) + 1;
-    this.chatFetchSeqByPack[packId] = packSeq;
     const mode = options?.mode ?? 'replace';
-    const limit = options?.limit ?? 40;
+    const seqMap = mode === 'prepend' ? this.chatPrependSeqByPack : this.chatReplaceSeqByPack;
+    const packSeq = (seqMap[packId] ?? 0) + 1;
+    seqMap[packId] = packSeq;
+
+    const promise = this.runFetchChatMessages(
+      runtime,
+      packId,
+      gen,
+      selectionSeq,
+      packSeq,
+      mode,
+      options?.limit ?? 40,
+      options?.beforeHlc,
+      options?.forceSelectionCheck,
+    );
+
+    if (mode === 'replace') {
+      const entry = { gen, seq: packSeq, promise };
+      this.inFlightReplaceFetchByPack[packId] = entry;
+      void promise.finally(() => {
+        if (this.inFlightReplaceFetchByPack[packId] === entry) {
+          delete this.inFlightReplaceFetchByPack[packId];
+        }
+      });
+    }
+
+    return promise;
+  }
+
+  private async runFetchChatMessages(
+    runtime: ResolvedWindowRuntime,
+    packId: string,
+    gen: number,
+    selectionSeq: number,
+    packSeq: number,
+    mode: 'replace' | 'prepend',
+    limit: number,
+    beforeHlc?: string,
+    forceSelectionCheck?: boolean,
+  ): Promise<boolean> {
+    const isCurrentFetch = (): boolean => {
+      if (gen !== this.generation) {
+        return false;
+      }
+      const latestSeq =
+        mode === 'prepend' ? this.chatPrependSeqByPack[packId] : this.chatReplaceSeqByPack[packId];
+      return latestSeq === packSeq;
+    };
     const loadingKind = mode === 'prepend' ? 'older' : 'initial';
     useRuntimeStore
       .getState()
       .updateChat((prev) => setPackBucketLoading(prev, packId, loadingKind, true));
 
     const queryParts = [`pack_id=${encodeURIComponent(packId)}`, `limit=${limit}`];
-    if (options?.beforeHlc) {
-      queryParts.push(`before_hlc=${encodeURIComponent(options.beforeHlc)}`);
+    if (beforeHlc) {
+      queryParts.push(`before_hlc=${encodeURIComponent(beforeHlc)}`);
     }
     const url = `${runtime.config.http_base_url}/api/v1/chat/messages?${queryParts.join('&')}`;
 
@@ -630,7 +713,7 @@ class RuntimeSession {
           [TOKEN_HEADER]: runtime.config.auth_token,
         },
       });
-      if (gen !== this.generation || this.chatFetchSeqByPack[packId] !== packSeq) {
+      if (!isCurrentFetch()) {
         return false;
       }
       if (!response.ok) {
@@ -640,12 +723,12 @@ class RuntimeSession {
       }
 
       const parsed: unknown = await response.json();
-      if (gen !== this.generation || this.chatFetchSeqByPack[packId] !== packSeq) {
+      if (!isCurrentFetch()) {
         return false;
       }
       const currentActivePack = this.getCurrentActivePackId();
       if (
-        options?.forceSelectionCheck !== false &&
+        forceSelectionCheck !== false &&
         ((currentActivePack !== null && currentActivePack !== packId) ||
           (selectionSeq !== this.chatSelectionSeq &&
             this.selectedChatPackId !== null &&
@@ -668,12 +751,33 @@ class RuntimeSession {
         throw new Error('聊天记录响应缺少必要字段');
       }
 
+      const resolvedPackId = candidate.character_id || packId;
+      if (mode === 'prepend' && beforeHlc) {
+        const chatState = useRuntimeStore.getState().chat;
+        const currentBucket = chatState.byPack[resolvedPackId] ?? chatState.byPack[packId];
+        const currentOldestHlc = currentBucket?.messages[0]?.updated_hlc ?? null;
+        if (currentOldestHlc !== beforeHlc) {
+          useRuntimeStore
+            .getState()
+            .updateChat((prev) => setPackBucketLoading(prev, packId, loadingKind, false));
+          useRuntimeStore
+            .getState()
+            .appendLog(
+              'http',
+              `<- GET /api/v1/chat/messages 忽略过期分页游标 (pack=${resolvedPackId})`,
+            );
+          return false;
+        }
+      }
       useRuntimeStore
         .getState()
         .updateChat((prev) =>
           applyHistoryPage(prev, packId, candidate as ChatMessagesResponse, mode),
         );
-      this.loadedChatPackGen[candidate.character_id || packId] = gen;
+      if (mode === 'replace') {
+        this.loadedChatPackGen[resolvedPackId] = gen;
+        this.lastSucceededChatReplaceSeqByPack[resolvedPackId] = { gen, seq: packSeq };
+      }
       useRuntimeStore
         .getState()
         .appendLog(
@@ -682,7 +786,7 @@ class RuntimeSession {
         );
       return true;
     } catch (error) {
-      if (gen !== this.generation || this.chatFetchSeqByPack[packId] !== packSeq) {
+      if (!isCurrentFetch()) {
         return false;
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -724,6 +828,7 @@ class RuntimeSession {
     const gen = this.generation;
     const requestId = `turn-${this.requestSeq++}`;
     this.submittingTurn = true;
+    this.chatSubmitEpoch += 1;
     store.updateChat((prev) => ({
       ...prev,
       submitting: true,
@@ -751,6 +856,9 @@ class RuntimeSession {
 
       if (response.status === 409) {
         const rawDetail = await extractErrorDetail(response, '会话忙或当前无有效角色包');
+        if (gen !== this.generation) {
+          return { ok: false, error: '连接已切换，请同步历史后确认发送结果。' };
+        }
         const noPack = rawDetail.includes('No valid character pack');
         const friendly = noPack
           ? '当前没有激活的有效角色包，请先选择可用角色包后再试。'
@@ -774,6 +882,9 @@ class RuntimeSession {
         response.status === 422
       ) {
         const detail = await extractErrorDetail(response, `HTTP ${response.status} 请求被拒绝`);
+        if (gen !== this.generation) {
+          return { ok: false, error: '连接已切换，请同步历史后确认发送结果。' };
+        }
         useRuntimeStore.getState().updateChat((prev) => ({
           ...prev,
           submitting: false,
@@ -785,6 +896,9 @@ class RuntimeSession {
 
       if (!response.ok) {
         const detail = await extractErrorDetail(response, `HTTP ${response.status} 服务端异常`);
+        if (gen !== this.generation) {
+          return { ok: false, ambiguous: true, error: '连接已切换，请同步历史后确认。' };
+        }
         useRuntimeStore.getState().updateChat((prev) => ({
           ...prev,
           submitting: false,
@@ -822,6 +936,9 @@ class RuntimeSession {
       const wasDoneBefore202 = Boolean(
         useRuntimeStore.getState().chat.bufferedTurns[validated.turn_id]?.done,
       );
+      if (!wasDoneBefore202) {
+        this.boundTurnGenById[validated.turn_id] = gen;
+      }
       useRuntimeStore
         .getState()
         .updateChat((prev) => bindAcceptedTurn(prev, validated, message, new Date().toISOString()));
@@ -889,6 +1006,7 @@ class RuntimeSession {
       }
 
       if (response.status === 404) {
+        delete this.boundTurnGenById[turnId];
         useRuntimeStore.getState().updateChat((prev) => ({
           ...markTurnCancelling(prev, turnId, false),
           activeTurnId: prev.activeTurnId === turnId ? null : prev.activeTurnId,
@@ -901,6 +1019,9 @@ class RuntimeSession {
 
       if (!response.ok) {
         const detail = await extractErrorDetail(response, `HTTP ${response.status} 停止生成失败`);
+        if (gen !== this.generation) {
+          return;
+        }
         useRuntimeStore.getState().updateChat((prev) => ({
           ...markTurnCancelling(prev, turnId, false),
           cancelNotice: detail,
@@ -920,6 +1041,7 @@ class RuntimeSession {
 
       useRuntimeStore.getState().appendLog('http', `<- HTTP 200 /cancel (${candidate.status})`);
       if (candidate.status === 'already_finished') {
+        delete this.boundTurnGenById[turnId];
         useRuntimeStore.getState().updateChat((prev) => ({
           ...markTurnCancelling(prev, turnId, false),
           activeTurnId: prev.activeTurnId === turnId ? null : prev.activeTurnId,
@@ -927,6 +1049,7 @@ class RuntimeSession {
         }));
         void this.reconcileChat(targetPackId);
       } else {
+        delete this.boundTurnGenById[turnId];
         useRuntimeStore.getState().updateChat((prev) => ({
           ...markTurnCancelling(prev, turnId, false),
           activeTurnId: prev.activeTurnId === turnId ? null : prev.activeTurnId,
@@ -951,29 +1074,102 @@ class RuntimeSession {
 
   async reconcileChat(packId?: string | null): Promise<boolean> {
     const gen = this.generation;
-    const targetPackId = packId ?? this.getCurrentActivePackId() ?? this.selectedChatPackId ?? null;
-    const validPack = Boolean(targetPackId && targetPackId !== 'unavailable');
-    const historyOk =
-      validPack && targetPackId
+    const startSubmitEpoch = this.chatSubmitEpoch;
+    const rawTargetPackId =
+      packId ?? this.getCurrentActivePackId() ?? this.selectedChatPackId ?? null;
+    const targetPackId =
+      rawTargetPackId && rawTargetPackId !== 'unavailable' ? rawTargetPackId : null;
+    if (
+      this.activeReconcile &&
+      this.activeReconcile.gen === gen &&
+      this.activeReconcile.packId === targetPackId &&
+      this.activeReconcile.submitEpoch === startSubmitEpoch
+    ) {
+      return this.activeReconcile.promise;
+    }
+
+    const entry: {
+      gen: number;
+      packId: string | null;
+      submitEpoch: number;
+      promise: Promise<boolean>;
+    } = {
+      gen,
+      packId: targetPackId,
+      submitEpoch: startSubmitEpoch,
+      promise: Promise.resolve(false),
+    };
+
+    const promise = (async (): Promise<boolean> => {
+      const initialReplaceSeq = targetPackId ? (this.chatReplaceSeqByPack[targetPackId] ?? 0) : 0;
+      let historyOk = targetPackId
         ? await this.fetchChatMessages(targetPackId, {
             mode: 'replace',
             forceSelectionCheck: false,
           })
         : true;
-    await Promise.all([this.fetchAiConfig(), this.refreshHealth(), this.fetchSystemStatus()]);
-    if (gen !== this.generation) {
+      await Promise.all([this.fetchAiConfig(), this.refreshHealth(), this.fetchSystemStatus()]);
+      while (
+        !historyOk &&
+        targetPackId &&
+        gen === this.generation &&
+        (this.chatReplaceSeqByPack[targetPackId] ?? 0) > initialReplaceSeq + 1
+      ) {
+        const currentReplaceSeq = this.chatReplaceSeqByPack[targetPackId] ?? 0;
+        const inFlight = this.inFlightReplaceFetchByPack[targetPackId];
+        if (inFlight && inFlight.gen === gen && inFlight.seq > initialReplaceSeq + 1) {
+          historyOk = await inFlight.promise;
+          continue;
+        }
+        const succeeded = this.lastSucceededChatReplaceSeqByPack[targetPackId];
+        historyOk = Boolean(
+          succeeded && succeeded.gen === gen && succeeded.seq === currentReplaceSeq,
+        );
+        break;
+      }
+      if (gen !== this.generation) {
+        return false;
+      }
+      const currentActivePack = this.getCurrentActivePackId();
+      const latestPackReady =
+        !targetPackId ||
+        ((!currentActivePack || currentActivePack === targetPackId) &&
+          this.loadedChatPackGen[targetPackId] === gen);
+      if (historyOk && latestPackReady) {
+        const hasNewerSubmit = this.chatSubmitEpoch !== startSubmitEpoch;
+        useRuntimeStore.getState().updateChat((prev) => {
+          const liveTurnId =
+            prev.activeTurnId &&
+            this.boundTurnGenById[prev.activeTurnId] === gen &&
+            prev.boundTurns[prev.activeTurnId]?.status === 'streaming'
+              ? prev.activeTurnId
+              : null;
+          const liveBoundTurn = liveTurnId ? prev.boundTurns[liveTurnId] : null;
+          const finalized = finalizeOrphanedStreamingTurns(prev);
+          const nextBoundTurns = liveBoundTurn
+            ? { ...finalized.boundTurns, [liveBoundTurn.turnId]: liveBoundTurn }
+            : finalized.boundTurns;
+          return {
+            ...finalized,
+            boundTurns: nextBoundTurns,
+            activeTurnId: liveTurnId,
+            needsReconcile: hasNewerSubmit ? prev.needsReconcile : false,
+            submitting: this.submittingTurn ? prev.submitting : false,
+            submitError: hasNewerSubmit || this.submittingTurn ? prev.submitError : null,
+          };
+        });
+        return true;
+      }
       return false;
-    }
-    if (historyOk) {
-      useRuntimeStore.getState().updateChat((prev) => ({
-        ...finalizeOrphanedStreamingTurns(prev),
-        needsReconcile: false,
-        submitting: false,
-        submitError: null,
-        activeTurnId: null,
-      }));
-    }
-    return historyOk;
+    })().finally(() => {
+      if (this.activeReconcile === entry) {
+        this.activeReconcile = null;
+      }
+    });
+
+    entry.promise = promise;
+    this.activeReconcile = entry;
+    return promise;
   }
 
   private async reconcileFinishedTurn(characterId: string): Promise<void> {
@@ -3267,6 +3463,7 @@ class RuntimeSession {
           needsReconcile: true,
         }));
       }
+      this.boundTurnGenById = {};
 
       if (this.shutdownSeen || event.code === 1001) {
         const previous = current.shutdownInfo;
@@ -3307,6 +3504,9 @@ class RuntimeSession {
 
     switch (message.type) {
       case 'auth_ok': {
+        if (runtime.windowRole === 'workbench' && store.chat.needsReconcile) {
+          this.pendingReconnectReconcile = true;
+        }
         store.setConnected(message.connection_id);
         store.appendLog(
           'ws-in',
@@ -3320,9 +3520,6 @@ class RuntimeSession {
         store.appendLog('ws-out', `-> window.ready (window=${runtime.windowRole})`);
         void this.fetchPacks();
         if (runtime.windowRole === 'workbench') {
-          if (store.chat.needsReconcile) {
-            this.pendingReconnectReconcile = true;
-          }
           void this.fetchAiConfig();
           void this.fetchTodayOverview();
           void this.fetchRoutines();
@@ -3359,12 +3556,12 @@ class RuntimeSession {
           runtime.windowRole === 'workbench' &&
           (this.pendingReconnectReconcile || useRuntimeStore.getState().chat.needsReconcile)
         ) {
-          this.pendingReconnectReconcile = false;
-          void this.reconcileChat(
+          const reconcilePack =
             message.active_pack_id !== 'unavailable'
               ? message.active_pack_id
-              : this.getCurrentActivePackId(),
-          );
+              : this.getCurrentActivePackId();
+          void this.reconcileChat(reconcilePack);
+          this.pendingReconnectReconcile = false;
         }
         break;
       }
@@ -3498,6 +3695,7 @@ class RuntimeSession {
         break;
       }
       case 'chat.done': {
+        delete this.boundTurnGenById[message.turn_id];
         const boundBefore = useRuntimeStore.getState().chat.boundTurns[message.turn_id] ?? null;
         store.updateChat((prev) => bufferOrApplyChatDone(prev, message));
         store.updateSnapshot((prev) =>

@@ -74,6 +74,7 @@ export function ChatPanel() {
   const listBottomRef = useRef<HTMLDivElement | null>(null);
 
   const activePackId = snapshot?.active_pack_id ?? activeManifest?.id ?? null;
+  const snapshotPackId = snapshot?.active_pack_id ?? null;
   const hasValidPack = Boolean(
     activePackId && activePackId !== 'unavailable' && activeManifest !== null,
   );
@@ -93,12 +94,12 @@ export function ChatPanel() {
   );
 
   useEffect(() => {
-    if (phase !== 'connected' || !activePackId || activePackId === 'unavailable') {
+    if (phase !== 'connected' || !snapshotPackId || snapshotPackId === 'unavailable') {
       runtimeSession.selectChatPack(null);
       return;
     }
-    runtimeSession.selectChatPack(activePackId);
-  }, [activePackId, phase, connectionId]);
+    runtimeSession.selectChatPack(snapshotPackId);
+  }, [snapshotPackId, phase, connectionId]);
 
   const lastItem = items[items.length - 1];
   useEffect(() => {
