@@ -42,9 +42,13 @@ class ChatService:
         self.windows = windows
         self.active: Turn | None = None
 
-    def messages(self, pack_id: str, limit: int, before_hlc: str | None = None):
+    def messages(
+        self, pack_id: str, limit: int, before_hlc: str | None = None, *, for_prompt: bool = False
+    ):
         sql = "SELECT * FROM character_chat_logs WHERE character_id=? AND deleted_at IS NULL"
         params = [pack_id]
+        if for_prompt:
+            sql += " AND content <> ''"
         if before_hlc is not None:
             sql += " AND updated_hlc < ?"
             params.append(before_hlc)
@@ -106,7 +110,7 @@ class ChatService:
         }
 
     async def _generate(self, turn, chunks):
-        history = self.messages(turn.pack.id, 12)["messages"]
+        history = self.messages(turn.pack.id, 12, for_prompt=True)["messages"]
         async with aclosing(self.adapter.stream(turn.reply, turn.pack, history)) as stream:
             async for delta in stream:
                 seq = len(chunks)

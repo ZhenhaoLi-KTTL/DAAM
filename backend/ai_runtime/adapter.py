@@ -73,16 +73,20 @@ def prompt_messages(pack: CharacterPack, history: list[dict]) -> list[dict]:
     system = (
         persona.get("system_prompt") or f"You are the desktop companion {pack.manifest['name']}."
     )
-    rules = [
-        system,
-        *persona.get("style_rules", []),
-        *persona.get("safety_boundaries", []),
-        "Answer the user directly in plain text. Do not use tools.",
-    ]
-    messages = [{"role": "system", "content": "\n".join(rules)}]
+    sections = [f"Character persona\n{system}"]
+    for key, heading in (
+        ("style_rules", "Style rules"),
+        ("safety_boundaries", "Safety boundaries"),
+    ):
+        if rules := persona.get(key):
+            sections.append("\n".join([heading, *(f"- {rule}" for rule in rules)]))
+    sections.append("Reply format\nAnswer the user directly in plain text. Do not use tools.")
+    messages = [{"role": "system", "content": "\n\n".join(sections)}]
     for example in persona.get("few_shot_examples", []):
         messages.extend({"role": role, "content": example[role]} for role in ("user", "assistant"))
-    messages.extend({"role": row["role"], "content": row["content"]} for row in history)
+    messages.extend(
+        {"role": row["role"], "content": row["content"]} for row in history if row["content"]
+    )
     return messages
 
 
@@ -125,11 +129,15 @@ class LLMProviderAdapter:
         return self.last_provider
 
     def public_config(self):
+        try:
+            key_configured = bool(self.secrets.get())
+        except SecretsUnavailable:
+            key_configured = False
         return {
             **self.config.model_dump(),
             "primary_provider": "antigravity",
             "llm_mode": self.settings.llm_mode,
-            "openai_compat_api_key_configured": bool(self.secrets.get()),
+            "openai_compat_api_key_configured": key_configured,
             "daily_cap": asdict(self.settings.daily_cap),
             "today_usage": self.quota.today(),
         }

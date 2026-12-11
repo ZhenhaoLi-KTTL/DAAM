@@ -304,22 +304,23 @@ class WindowConnections:
         }
         return [*messages, {"type": "bubble.show", "bubble": self.active_bubble}]
 
-    async def today_event(
-        self, frame: dict, *, feedback: tuple[str, str] | None = None
-    ) -> None:
+    async def today_event(self, frame: dict, *, feedback: tuple[str, str] | None = None) -> None:
         async with self._state_lock:
             messages = [frame]
             if feedback is not None:
                 category, entry_type = feedback
                 templates = self.active_pack.templates if self.active_pack else None
+                state = "happy"
                 if entry_type == "grace_shield":
                     text = choice(templates["grace_shield_used"]) if templates else "已使用请假盾。"
+                elif entry_type == "skip":
+                    text = "已记录跳过。"
+                    state = "idle"
                 elif templates:
                     success = templates["checkin_success"]
                     text = choice(success.get(category, success["default"]))
                 else:
-                    text = "已记录跳过。" if entry_type == "skip" else "打卡已记录。"
-                state = "idle" if entry_type == "skip" else "happy"
+                    text = "打卡已记录。"
                 messages.append(self.set_avatar(state, "habits.check_in"))
                 messages.extend(self.show_bubble(text))
             await self.broadcast(*messages)

@@ -4,6 +4,7 @@ import json
 import os
 import socket
 import sys
+from time import sleep
 
 import uvicorn
 
@@ -12,6 +13,24 @@ from backend.config import LOOPBACK, PROTOCOL_VERSION, Settings
 from backend.core.db import Database
 
 BACKLOG = 128
+# Windows can retain an exclusive fixed port while the previous sockets drain.
+# The full backoff is 1.5 seconds of the Rust launcher's 10-second ready timeout.
+REBIND_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.75)
+WSA_BIND_BUSY = (10048, 10013)  # WSAEADDRINUSE, WSAEACCES
+
+
+def _bind_listener(bound: socket.socket, port: int) -> None:
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        bound.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    for delay in REBIND_DELAYS if port else ():
+        try:
+            bound.bind((LOOPBACK, port))
+            return
+        except OSError as error:
+            if getattr(error, "winerror", None) not in WSA_BIND_BUSY:
+                raise
+            sleep(delay)
+    bound.bind((LOOPBACK, port))
 
 
 def run(settings: Settings) -> None:
@@ -21,9 +40,7 @@ def run(settings: Settings) -> None:
         server.should_exit = True
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as bound:
-        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-            bound.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        bound.bind((LOOPBACK, settings.port))
+        _bind_listener(bound, settings.port)
         database.initialize()
         config = uvicorn.Config(
             create_app(settings, database, request_exit),

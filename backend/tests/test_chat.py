@@ -13,10 +13,12 @@ from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import ValidationError
 
 from backend.ai_runtime import proc, providers
-from backend.ai_runtime.adapter import AiConfigUpdate
+from backend.ai_runtime.adapter import AiConfigUpdate, prompt_messages
 from backend.ai_runtime.quota import DailyQuota
 from backend.app import create_app
 from backend.config import DailyCap, Settings
+from backend.core.secrets import Secrets, SecretsUnavailable
+from backend.persona_memory.packs import CharacterPack
 from backend.tests.test_packs import receive, socket_auth, validate_api
 from backend.tests.test_runtime import HOST, HTTP_HEADERS, ROOT, WS_HEADERS
 
@@ -158,6 +160,60 @@ def test_config_key_is_write_only_and_validation_is_sanitized(start_client, data
     with start_client() as client:
         assert client.get(CONFIG).json()["agy_timeout_seconds"] == 12
         assert client.get(CONFIG).json()["openai_compat_model"] == "local-test"
+
+
+def test_public_config_survives_keyring_failure(start_client, monkeypatch):
+    def unavailable(_):
+        raise SecretsUnavailable("Credential store unavailable")
+
+    with start_client(llm_mode="live") as client:
+        configure(client)
+        monkeypatch.setattr(Secrets, "get", unavailable)
+        read = client.get(CONFIG)
+        assert read.status_code == 200
+        assert read.json()["openai_compat_api_key_configured"] is False
+        updated = client.put(CONFIG, json={"agy_timeout_seconds": 12})
+        assert updated.status_code == 200 and updated.json()["agy_timeout_seconds"] == 12
+        for value in (None, "replacement"):
+            assert client.put(CONFIG, json={"openai_compat_api_key": value}).status_code == 503
+        assert client.post(PROBE).json()["error_code"] == "keyring_unavailable"
+
+
+def test_prompt_messages_separates_persona_rules_and_skips_empty_history(tmp_path):
+    pack = CharacterPack(
+        "sample",
+        "sample",
+        tmp_path,
+        persona={
+            "system_prompt": "Speak as the companion.",
+            "style_rules": ["Use short sentences.", "Keep a gentle tone."],
+            "safety_boundaries": ["Avoid medical advice."],
+            "few_shot_examples": [{"user": "Are you there?", "assistant": "I'm here."}],
+        },
+    )
+    system, *dialogue = prompt_messages(
+        pack,
+        [
+            {"role": "user", "content": "Hello."},
+            {"role": "assistant", "content": ""},
+            {"role": "assistant", "content": "Hi."},
+            {"role": "user", "content": "How are you?"},
+        ],
+    )
+    assert system == {
+        "role": "system",
+        "content": "Character persona\nSpeak as the companion.\n\n"
+        "Style rules\n- Use short sentences.\n- Keep a gentle tone.\n\n"
+        "Safety boundaries\n- Avoid medical advice.\n\n"
+        "Reply format\nAnswer the user directly in plain text. Do not use tools.",
+    }
+    assert [message["content"] for message in dialogue] == [
+        "Are you there?",
+        "I'm here.",
+        "Hello.",
+        "Hi.",
+        "How are you?",
+    ]
 
 
 @pytest.mark.parametrize("response_type", ["sse", "json", "401", "403", "429", "truncated"])
@@ -380,9 +436,21 @@ def test_silent_provider_conflict_and_cancellation(start_client, monkeypatch, sh
         assert closed.is_set()
         done = receive(socket, "chat.done")
         assert done["status"] == "cancelled" and done["full_text"] == ""
+        assert client.get(MESSAGES).json()["messages"][-1]["content"] == ""
         assert receive(socket, "avatar.state_changed")["state"] == "idle"
         assert client.post(path).json()["status"] == "already_finished"
         if shutdown:
             assert client.post(CHAT, json={"message": "after shutdown"}).status_code == 409
         else:
-            terminal(socket, start_turn(client, mode_override="l0"))
+            seen = []
+
+            async def responds(_executable, messages, *_args):
+                seen.extend(messages)
+                yield {"event": "result", "result": {"status": "SUCCESS", "response": "Here."}}
+
+            monkeypatch.setattr(proc, "agy_events", responds)
+            terminal(socket, start_turn(client, message="After cancellation"))
+            assert [message["content"] for message in seen if message["role"] != "system"] == [
+                "Hello",
+                "After cancellation",
+            ]

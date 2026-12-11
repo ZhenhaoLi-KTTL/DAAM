@@ -6,6 +6,7 @@ mod shutdown;
 mod win_process;
 mod windows;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use tauri::menu::{Menu, MenuItem};
@@ -19,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use bootstrap::Settings;
-use runtime::{RestartReason, Runtime, RuntimeConfig};
+use runtime::{PublishedConfig, RestartReason, Runtime, RuntimeConfig};
 
 use windows::{
     open_workbench_window, recall_pet, recall_pet_window, show_workbench, sync_bubble_anchor,
@@ -28,6 +29,12 @@ use windows::{
 type ManagedRuntime = Mutex<Runtime>;
 const TRAY_ID: &str = "daam";
 const RUNTIME_RESTARTED: &str = "daam://runtime-restarted";
+
+#[derive(Default)]
+struct ExitState {
+    pending: AtomicBool,
+    complete: AtomicBool,
+}
 
 #[derive(Clone, Copy)]
 enum Rescue {
@@ -49,16 +56,26 @@ fn tray_rescue(app: &tauri::AppHandle, action: Rescue) -> Result<(), String> {
 }
 
 fn perform_rescue(app: &tauri::AppHandle, action: Rescue) -> Result<Option<String>, String> {
+    if app.state::<ExitState>().pending.load(Ordering::Acquire) {
+        return Err("DAAM 正在退出".into());
+    }
     match action {
         Rescue::Restart(reason) => {
-            let event = with_runtime(app, |runtime| runtime.restart(reason))?;
+            let (event, warning) = with_runtime(app, |runtime| runtime.restart(reason))?;
             app.emit(RUNTIME_RESTARTED, event)
                 .map_err(|error| error.to_string())?;
+            if let Some(error) = warning {
+                return Err(format!("首次重启失败，已恢复原运行模式。\n{error}"));
+            }
             Ok(None)
         }
-        Rescue::ExportDiagnostics => {
-            with_runtime(app, |runtime| runtime.export_diagnostics()).map(Some)
-        }
+        Rescue::ExportDiagnostics => app
+            .state::<PublishedConfig>()
+            .get()
+            .ok_or_else(|| "DAAM 后端尚未启动".to_owned())?
+            .export_diagnostics()
+            .map(Some)
+            .map_err(|error| error.to_string()),
     }
 }
 
@@ -78,16 +95,13 @@ fn with_runtime<T>(
 #[tauri::command]
 fn get_runtime_config(
     window: WebviewWindow,
-    runtime: State<'_, ManagedRuntime>,
+    config: State<'_, PublishedConfig>,
 ) -> Result<RuntimeConfig, String> {
     if !WINDOW_LABELS.contains(&window.label()) {
         return Err("window is not allowed to access DAAM runtime configuration".into());
     }
-    runtime
-        .try_lock()
-        .map_err(|_| "DAAM runtime is busy".to_owned())?
-        .config()
-        .cloned()
+    config
+        .get()
         .ok_or_else(|| "DAAM runtime is unavailable".to_owned())
 }
 
@@ -191,6 +205,7 @@ fn start_backend_and_windows(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let safe_mode = std::env::var("DAAM_SAFE_MODE").as_deref() == Ok("1");
     let runtime = Runtime::start(settings.clone(), safe_mode)?;
+    app.manage(runtime.published_config());
     app.manage(ManagedRuntime::new(runtime));
     if let Err(error) = setup_windows(app, settings) {
         stop_backend(app.handle());
@@ -227,6 +242,7 @@ fn build_app(settings: Settings) -> Result<tauri::App, Box<dyn std::error::Error
         }));
     }
     Ok(builder
+        .manage(ExitState::default())
         .invoke_handler(tauri::generate_handler![
             get_runtime_config,
             sync_bubble_anchor,
@@ -256,8 +272,32 @@ fn build_app(settings: Settings) -> Result<tauri::App, Box<dyn std::error::Error
 }
 
 fn handle_run_event(app: &tauri::AppHandle, event: RunEvent) {
-    if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-        stop_backend(app);
+    if let RunEvent::ExitRequested { code, api, .. } = event {
+        let exit = app.state::<ExitState>();
+        if exit.complete.load(Ordering::Acquire) {
+            return;
+        }
+        api.prevent_exit();
+        if exit.pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let worker_app = app.clone();
+        let code = code.unwrap_or(0);
+        let finish = move || {
+            stop_backend(&worker_app);
+            worker_app
+                .state::<ExitState>()
+                .complete
+                .store(true, Ordering::Release);
+            worker_app.exit(code);
+        };
+        if let Err(error) = std::thread::Builder::new()
+            .name("daam-backend-shutdown".into())
+            .spawn(finish.clone())
+        {
+            eprintln!("DAAM could not start the backend shutdown thread: {error}");
+            finish();
+        }
     }
 }
 

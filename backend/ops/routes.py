@@ -6,6 +6,7 @@ from shutil import disk_usage
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from backend.ai_runtime.chat import ChatService
@@ -241,7 +242,8 @@ class Operations:
             try:
                 result = self.snapshots.import_file(body.input_path, body.passphrase, body.dry_run)
             except SnapshotVersionError:
-                raise HTTPException(409, "schema_version_too_new") from None
+                code = "schema_version_too_new"
+                return JSONResponse(status_code=409, content={"detail": code, "code": code})
             except (OSError, ValueError, RecursionError, OverflowError):
                 raise HTTPException(400, "Snapshot could not be verified or merged") from None
             if not body.dry_run:

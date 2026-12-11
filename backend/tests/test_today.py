@@ -471,17 +471,19 @@ def test_habit_feedback_uses_active_pack_across_windows_without_quota(
             for socket in (pet, bubble):
                 receive(socket, "pack.switched")
             last_bubble = None
-            for routine_id, entry_type, text in [
-                (WATER, "check_in", "Water recorded."),
-                (FITNESS, "check_in", "Recorded."),
-                (FITNESS, "grace_shield", "Shield."),
+            for routine_id, entry_type, text, state in [
+                (WATER, "check_in", "Water recorded.", "happy"),
+                (FITNESS, "check_in", "Recorded.", "happy"),
+                (FITNESS, "grace_shield", "Shield.", "happy"),
+                (WATER, "skip", "已记录跳过。", "idle"),
             ]:
                 result = checked(
                     record(client, routine_id, entry_type=entry_type), "HabitCheckInResponse"
                 )
                 for socket in (pet, bubble):
                     assert_update(socket, "habit_ledger", "checked_in", result["entry"]["id"], DAY)
-                    assert receive(socket, "avatar.state_changed")["reason"] == "habits.check_in"
+                    avatar = receive(socket, "avatar.state_changed")
+                    assert (avatar["reason"], avatar["state"]) == ("habits.check_in", state)
                     if last_bubble:
                         assert receive(socket, "bubble.dismiss")["bubble_id"] == last_bubble
                     shown = receive(socket, "bubble.show")["bubble"]

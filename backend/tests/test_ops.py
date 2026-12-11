@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import shutil
 from base64 import b64decode, b64encode
 from contextlib import contextmanager
@@ -9,6 +10,7 @@ from hashlib import sha256
 from pathlib import Path
 from secrets import token_bytes
 from threading import Event
+from time import sleep
 from zipfile import ZipFile
 
 import pytest
@@ -375,13 +377,59 @@ def test_snapshot_rejects_tamper_wrong_passphrase_future_schema_and_unsafe_paths
         assert client.post(IMPORT, json=request).status_code == 400
         _rewrite(path, {"schema_ver": 2, "ciphertext_b64": "invalid"})
         refused = client.post(IMPORT, json={**request, "dry_run": True})
-        assert refused.status_code == 409 and refused.json()["detail"] == "schema_version_too_new"
+        assert refused.status_code == 409
+        assert refused.json() == dict.fromkeys(("code", "detail"), "schema_version_too_new")
         assert database.get_state("last_hlc") == before
         for target in ("../escape.json", "NUL.txt", str(settings.data_dir / "daemon.json")):
             assert client.post(EXPORT, json={"output_path": target}).status_code == 400
         assert client.post(EXPORT, json={"output_path": str(path)}).status_code == 400
         assert client.post(IMPORT, json={"input_path": "../escape.json"}).status_code == 400
         assert client.post(EXPORT, json={"passphrase": "short"}).status_code == 422
+
+
+def test_snapshot_import_accepts_absolute_and_managed_paths(op_client, settings):
+    start, _ = op_client
+    with start() as client:
+        _, path, _ = _export(client)
+        external = shutil.copy2(path, settings.data_dir.parent / path.name)
+        external = Path(external)
+        path_with_slashes = external.drive.lower() + external.as_posix()[len(external.drive) :]
+        for candidate in (path.name, path_with_slashes):
+            request_ok(
+                client.post(IMPORT, json={"input_path": candidate, "dry_run": True}),
+                "SnapshotImportResponse",
+            )
+
+
+def test_snapshot_import_rejects_redirected_parent(op_client, settings):
+    start, _ = op_client
+    with start() as client:
+        _, path, _ = _export(client)
+        alias = settings.data_dir.parent / "linked"
+        if os.name == "nt":
+            from _winapi import CreateJunction
+
+            # CreateJunction makes the directory before opening it exclusively.
+            # A sharing violation can leave the empty directory behind.
+            for attempt in range(3):
+                alias = alias.with_name(f"linked-{attempt}")
+                try:
+                    CreateJunction(str(path.parent), str(alias))
+                except OSError as error:
+                    if getattr(error, "winerror", None) != 32 or attempt == 2:
+                        raise
+                    sleep(0.05)
+                else:
+                    assert alias.is_junction()
+                    break
+        else:
+            alias.symlink_to(path.parent, target_is_directory=True)
+        try:
+            assert (alias / path.name).is_file()
+            response = client.post(IMPORT, json={"input_path": str(alias / path.name)})
+            assert response.status_code == 400
+        finally:
+            alias.rmdir() if alias.is_junction() else alias.unlink()
 
 
 def test_snapshot_lww_tombstones_hlc_and_atomic_merge(op_client, database, settings):

@@ -35,6 +35,43 @@
 - 将隔离 bootstrap 的 `data_dir` 设为纯空白后，系统显示「DAAM 启动失败」和 `bootstrap data_dir must be null or a non-blank path`。点 OK 后，失败实例的退出码为 `1`。
 - 用户通过托盘退出后，测试实例、Python 和 WebView2 子进程均已回收，测试使用的回环端口也停止监听。
 
+## 2026-12-09 M1 后端、桌面薄壳与门禁收口
+
+本轮从 agy 前端提交 `2fc6e2b` 接手，使用 Windows 11、Python 3.12 和锁定的 Tauri 2.13.0 工具链。下列决定对应 M1 盲审 B1–B4 与用户划定的后端和门禁 NIT。
+
+- IPC 与托盘诊断读取同一份已发布配置，只在复制配置时短暂持锁。原实现用生命周期锁包住最长 5 秒的诊断请求，WebView 同时调用 IPC 会立即报忙。现在 HTTP 请求在锁外执行，重启等待期间仍可读取上一份配置，只有新进程发出 ready 后才更新端口和令牌。退出请求交给工作线程等待并关停后端，释放生命周期锁后再结束 Tauri 事件循环。[托盘与退出](../apps/desktop/src-tauri/src/main.rs) · [运行期配置](../apps/desktop/src-tauri/src/runtime.rs)
+- 后端沿用同一个数据目录，开发模式还沿用固定端口，因此先关停旧进程，再尝试启动所请求模式。启动失败时恢复原模式，成功后发布新令牌和实际模式的重连事件，并向托盘报告首次错误。两次均失败时清除失效配置，托盘仍可再次启动。Windows 保留 `SO_EXCLUSIVEADDRUSE`。固定端口收到 `WSAEADDRINUSE` 或 `WSAEACCES` 时将原先的一次绑定改为最多六次，退避为 50、100、200、400、750 毫秒，累计 1.5 秒，留在 10 秒 ready 握手预算内。生产端口 `0` 仍只绑定一次。[启动器](../backend/launcher.py) · [Winsock 独占绑定](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse)
+- 习惯跳过先于打卡模板处理，使用中性文案和 `idle` 状态。聊天把空消息排除在最近 12 条模型上下文之外，保留 SQLite 行和历史接口供已有客户端对账。`agy` 继续使用标准输入的 NDJSON 传输，消息正文改为带角色、规则、边界和发言者的纯文本，避免编程 CLI 将角色对话理解为结构化分析任务。子进程环境额外移除外部计费变量，临时目录清理失败不再盖过生成结果。[WS 反馈](../backend/ws.py) · [聊天历史](../backend/ai_runtime/chat.py) · [模型提示](../backend/ai_runtime/adapter.py) · [子进程](../backend/ai_runtime/proc.py)
+- 较新版本的快照返回 409 和同为 `schema_version_too_new` 的 `detail`、`code`。绝对路径逐级检查符号链接和 Windows 目录联接，以允许正常的盘符大小写及路径分隔符写法。相对文件名仍通过受管导出目录的校验。凭据库不可用时 AI 配置读取仍返回非密钥选项，密钥状态显示为未配置。密钥增删和远端探测沿用原凭据错误处理。[快照](../backend/ops/snapshot.py) · [快照接口](../backend/ops/routes.py) · [AI 配置](../backend/ai_runtime/adapter.py)
+- 静态门禁增加 Tauri 开发地址和拖动权限检查，识别常见的前端 URL 字面量拼接、WebSocket 查询参数写入及 Python 进程 API 别名。公开样例包及生产目录的文件名和文本也纳入第三方角色与作品词表检查。前端规则按源码模式匹配，动态构造仍由运行期契约约束。[静态门禁](check_invariants.py) · [检查回归](test_check_invariants.py)
+
+最终验证中 Ruff 通过，pytest 通过 140 项，静态门禁通过 73 个文件。固定端口退避单测模拟 Winsock 错误，快照路径测试使用真实 Windows 目录联接。Cargo test 通过 15 项，默认跳过的 Job 清理测试由独立生命周期门禁执行并通过。使用 `CARGO_HOME=L:\DAAM\.tmp_run\cargo-home`、`CARGO_INCREMENTAL=0`、`RUSTC_WRAPPER=sccache` 和 `SCCACHE_DIR=L:\.cache\sccache` 运行离线 Rust 检查、`custom-protocol` 构建和生命周期门禁。十轮真实 Tauri/WebView2 测试均完成重启与退出，并验证生命周期锁被占用时仍可读取 IPC 配置及执行诊断导出。另一次强制清理回收三个 Job 成员。前端 TypeScript 和 ESLint 检查通过。[后端回归](../backend/tests/) · [Windows 生命周期测试](../apps/desktop/src-tauri/src/runtime/lifecycle.rs)
+
+异构复核使用已提交的前端客户端逻辑和可控的延迟响应，重现了前端 B7 的两条竞态。重连时，聊天选包和自动历史对账发出了两次同一角色的请求。较新的序号淘汰对账请求后，历史已加载，但 `needsReconcile` 仍为 `true`，发送持续禁用。旧连接的 409 响应也会在异步读取响应体后清除新连接的提交状态并要求重新对账。B5 的失败轮询已停止，但刷新 AI 配置时交错保存仍可使刷新按钮停在加载状态。B6 按钮保护已落实。两条 B7 竞态是发布阻断，前端修改留给 agy 串行接力。[历史请求与聊天状态](../apps/desktop/src/transport/client.ts)
+
+### 2026-12-10 M1 串行终审复核
+
+终审结论为 `CONDITIONAL`。现有四项前端回归均通过，覆盖同包选包与最新页请求交错，以及旧连接的发送和取消错误响应。补充用例复现了仍会阻断交付的 B7 竞态。重连期间点击「加载更早消息」会让分页请求取得更大的序号。如果分页先返回，客户端会丢弃随后到达的最新页，却凭分页的成功序号清除 `needsReconcile`。复核时历史中只有 `older` 和 `cached`，缺少最新页的 `latest`，发送已解锁。放行条件是最新页确实应用后才解除发送锁。后续回归需覆盖两个响应顺序。[前端请求与对账](../apps/desktop/src/transport/client.ts) · [现有回归](../apps/desktop/src/transport/__tests__/chatReconnectRaces.test.mjs)
+
+使用 `pnpm --dir apps/desktop run build` 重新生成前端生产包后，按上文 Rust 环境设置重跑六项离线门禁，全部通过。Ruff 通过，pytest 通过 140 项，静态门禁覆盖 73 个文件，默认 Cargo 测试通过 15 项并跳过 1 项，`custom-protocol` 构建通过。生命周期门禁完成十轮 Tauri 重启与退出，每轮 WebView2 均退出。默认 Cargo 测试跳过的 Windows Job 用例也在生命周期门禁中独立通过，成功回收三个进程。前端 TypeScript 和 ESLint 均通过。核心提交等待 B7 放行。
+
+#### 分页序号拆分后的复核
+
+终审仍为 `CONDITIONAL`。六项 B7 回归全部通过，确认分页先返回时继续锁定发送，最新页应用后恢复发送，并确认晚到的旧页保留最新消息。两项补充用例复现了以下阻断。[B7 回归](../apps/desktop/src/transport/__tests__/chatReconnectRaces.test.mjs)
+
+- 页面边界移动时，晚到的分页会造成历史缺口。按后端默认页长 40 构造 42 条记录。缓存从 `m-01` 开始，重连最新页因新增消息从 `m-02` 开始。按旧游标请求的分页只返回 `m-00` 和 `has_more=false`。合并后 `m-01` 不可见，页面也隐藏了继续加载入口。分页响应须按当前最早消息判断是否仍可应用，游标失效时须保留从当前边界继续加载的路径。[历史合并](../apps/desktop/src/chat/chatState.ts) · [后端分页](../backend/ai_runtime/chat.py)
+- 重连有缓存历史、断线前没有待对账轮次时，自动对账期间允许发送。本轮复核中后端已受理新连接发出的轮次，延迟返回的历史对账随后将该轮次从活动状态清除。对账收尾须保留新连接已经受理且仍在生成的轮次。[重连与对账](../apps/desktop/src/transport/client.ts)
+
+重新构建 48 个前端模块后，按上文环境配置重跑六项离线核心门禁，全部通过。pytest 通过 140 项，静态门禁覆盖 73 个文件，Cargo test 通过 15 项，`custom-protocol` 构建成功。十轮生命周期均完成 Tauri、后端与 WebView2 退出，独立 Job 测试回收三个进程。核心提交仍待 B7 放行。
+
+#### B7 终审与核心放行
+
+终审结论为 `GO`。独立运行的八项 B7 回归全部通过。旧分页游标与当前最早消息不一致时，客户端保留最新页的消息和分页入口。按默认页长 40 复现边界移动后，从当前游标重新分页可取回全部 42 条历史。重连后的自动对账按连接代次保留仍在生成的新轮次，并用提交序号保护更新的发送状态。回归确认客户端继续拦截重复发送，收到该轮 `chat.done` 后恢复发送。[客户端](../apps/desktop/src/transport/client.ts) · [B7 回归](../apps/desktop/src/transport/__tests__/chatReconnectRaces.test.mjs)
+
+重新构建 48 个前端模块，生成 `index-rQEanH7E.js`。使用上文的离线 Rust 环境重跑六项核心门禁，全部通过。Ruff 通过，pytest 通过 140 项，静态门禁覆盖 73 个文件。Cargo 默认测试通过 15 项，`custom-protocol` 构建成功。使用本轮构建完成十轮实际 Tauri 和 WebView2 生命周期验证，所有进程按预期退出。独立 Windows Job 测试回收三个进程。离线 `cargo check`、前端 TypeScript 与 ESLint 也通过。
+
+按 Option C 放行 18 个核心文件的本地提交。三个前端 B7 文件由 agy 单独提交，里程碑标签由用户复核后处理。
+
 ## Day-1 初始验收命令原始输出
 
 ### `uv run ruff check scripts`（退出码 0）

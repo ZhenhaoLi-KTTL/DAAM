@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Listener, Manager, RunEvent};
 
-use super::{shutdown, win_process, RestartReason, RuntimeConfig, Settings};
-use crate::{build_app, handle_run_event, perform_rescue, with_runtime, Rescue};
+use super::{shutdown, win_process, PublishedConfig, RestartReason, RuntimeConfig, Settings};
+use crate::{build_app, get_runtime_config, handle_run_event, perform_rescue, with_runtime, Rescue};
 use crate::{RUNTIME_RESTARTED, TRAY_ID, WINDOW_LABELS};
 
 struct ExitOnDrop(AppHandle);
@@ -97,7 +97,15 @@ fn exercise_tray(
         status["active_provider"],
         if safe_mode { "l0_template" } else { "replay" }
     );
-    let diagnostics = PathBuf::from(perform_rescue(app, Rescue::ExportDiagnostics)?.unwrap());
+    let diagnostics = PathBuf::from(with_runtime(app, |_| {
+        let workbench = app.get_webview_window("workbench_window").unwrap();
+        let config = get_runtime_config(workbench, app.state::<PublishedConfig>())
+            .map_err(std::io::Error::other)?;
+        assert_eq!(config.auth_token, current.auth_token);
+        perform_rescue(app, Rescue::ExportDiagnostics)
+            .map(|path| path.unwrap())
+            .map_err(std::io::Error::other)
+    })?);
     assert!(diagnostics.is_file());
     assert_eq!(
         diagnostics.parent().unwrap().canonicalize()?,

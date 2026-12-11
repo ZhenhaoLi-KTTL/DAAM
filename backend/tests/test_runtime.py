@@ -1,12 +1,14 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import pytest
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
 from starlette.websockets import WebSocketDisconnect
 
+from backend import launcher
 from backend.app import create_app
 from backend.config import Settings
 from backend.core.db import Database
@@ -56,6 +58,44 @@ def test_settings_follow_env_and_do_not_expose_token(settings, monkeypatch):
     monkeypatch.setenv("DAAM_AUTH_TOKEN", "invalid")
     with pytest.raises(ValueError, match="DAAM_AUTH_TOKEN"):
         Settings.from_env()
+
+
+def test_launcher_retries_fixed_port_after_exclusive_bind_errors(monkeypatch):
+    listener = Mock()
+    errors = [OSError("address in use"), OSError("access denied")]
+    errors[0].winerror, errors[1].winerror = 10048, 10013
+    listener.bind.side_effect = [*errors, None]
+    sleep = Mock()
+    monkeypatch.setattr(launcher, "sleep", sleep)
+    monkeypatch.setattr(launcher.socket, "SO_EXCLUSIVEADDRUSE", -5, raising=False)
+
+    launcher._bind_listener(listener, 18765)
+
+    assert listener.mock_calls == [
+        call.setsockopt(launcher.socket.SOL_SOCKET, -5, 1),
+        *[call.bind(("127.0.0.1", 18765))] * 3,
+    ]
+    assert sleep.call_args_list == [call(0.05), call(0.1)]
+
+
+@pytest.mark.parametrize(
+    ("port", "winerror", "attempts"), [(0, 10048, 1), (18765, 10049, 1), (18765, 10013, 6)]
+)
+def test_launcher_surfaces_bind_errors_after_bounded_retries(monkeypatch, port, winerror, attempts):
+    listener = Mock()
+    error = OSError("bind failed")
+    error.winerror = winerror
+    listener.bind.side_effect = error
+    sleep = Mock()
+    monkeypatch.setattr(launcher, "sleep", sleep)
+
+    with pytest.raises(OSError) as failed:
+        launcher._bind_listener(listener, port)
+
+    assert failed.value is error
+    assert listener.bind.call_args_list == [call(("127.0.0.1", port))] * attempts
+    assert sleep.call_count == attempts - 1
+    assert sum(item.args[0] for item in sleep.call_args_list) <= 1.5
 
 
 def test_sqlite_wal_foreign_keys_and_rollback(settings):

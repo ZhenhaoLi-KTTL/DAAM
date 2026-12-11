@@ -208,8 +208,11 @@ class Snapshots:
         if not path.is_absolute():
             if path.parent != Path("."):
                 raise ValueError("Relative snapshot input must be a filename under exports")
-            path = self.data_dir / "exports" / path
-        if path.resolve() != path or path.is_symlink() or not path.is_file():
+            path = managed_path(self.data_dir / "exports", path.name)
+        if (
+            any(part.is_symlink() or part.is_junction() for part in (*reversed(path.parents), path))
+            or not path.is_file()
+        ):
             raise ValueError("Snapshot input must be a regular local file")
         with path.open("rb") as source:
             payload = source.read(MAX_ENVELOPE_BYTES + 1)

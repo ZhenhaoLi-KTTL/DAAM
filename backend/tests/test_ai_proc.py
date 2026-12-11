@@ -15,9 +15,12 @@ pytestmark = pytest.mark.invariant
 async def test_agy_cli_and_parser_with_real_pipes(settings, monkeypatch):
     script = settings.data_dir.parent / "provider.py"
     script.write_text(
-        """import json, os, sys
+        r"""import json, os, sys
 assert not os.listdir()
-assert 'DAAM_AUTH_TOKEN' not in os.environ
+assert os.environ['SYNTHETIC_PROVIDER_SETTING'] == 'retained'
+for name in ('DAAM_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GEMINI_BASE_URL',
+             'AGY_ADC_AUTH', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY'):
+    assert name not in os.environ
 args = sys.argv[1:]
 assert args[args.index('--print-timeout') + 1] == '5s'
 assert args[args.index('--output-format') + 1] == 'stream-json'
@@ -26,7 +29,13 @@ assert json.loads(args[args.index('--settings') + 1])['toolPermission'] == 'stri
 sys.stderr.buffer.write(b'x' * (1024 * 1024))
 sys.stderr.flush()
 event = json.loads(sys.stdin.buffer.read())
-assert json.loads(event['message']['content'])[0]['content'] == 'secret chat' * 8192
+assert event['event'] == 'user'
+prompt = event['message']['content']
+assert 'Do not analyze JSON or use tools' in prompt
+assert 'Character persona\nYou stay in character.' in prompt
+recent = 'Recent conversation\nUser: Morning.\nCompanion: Hello.\nUser: '
+assert recent + 'secret chat' * 8192 in prompt
+assert prompt.endswith("next reply in plain text, without a speaker label.")
 for part in ('Hello ', 'world'):
     print(json.dumps({'event':'step_update', 'step_update':{
         'step_type': 'agent_response', 'text_delta':part}}), flush=True)
@@ -42,10 +51,29 @@ print(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'Hell
         return original([sys.executable, str(script), *command[1:]], *args)
 
     monkeypatch.setattr(proc, "process_lines", synthetic)
+    monkeypatch.setenv("SYNTHETIC_PROVIDER_SETTING", "retained")
+    for name in (
+        "DAAM_AUTH_TOKEN",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_GEMINI_BASE_URL",
+        "AGY_ADC_AUTH",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+    ):
+        monkeypatch.setenv(name, "synthetic-external-credential")
     run = settings.data_dir / "run"
     usage = Usage()
     events = proc.agy_events(
-        "fake-agy", [{"role": "user", "content": "secret chat" * 8192}], run, 5
+        "fake-agy",
+        [
+            {"role": "system", "content": "Character persona\nYou stay in character."},
+            {"role": "user", "content": "Morning."},
+            {"role": "assistant", "content": "Hello."},
+            {"role": "user", "content": "secret chat" * 8192},
+        ],
+        run,
+        5,
     )
     async with aclosing(events):
         assert [part async for part in agy_text(events, usage)] == ["Hello ", "world"]

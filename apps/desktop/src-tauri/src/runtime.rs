@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, PoisonError, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,6 +40,25 @@ pub(crate) struct RuntimeConfig {
     protocol_version: &'static str,
 }
 
+impl RuntimeConfig {
+    pub(crate) fn export_diagnostics(&self) -> io::Result<String> {
+        shutdown::export_diagnostics(self.port, &self.auth_token)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct PublishedConfig(Arc<RwLock<Option<RuntimeConfig>>>);
+
+impl PublishedConfig {
+    pub(crate) fn get(&self) -> Option<RuntimeConfig> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn set(&self, config: Option<RuntimeConfig>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = config;
+    }
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RestartReason {
@@ -55,44 +74,66 @@ pub(crate) struct RuntimeRestarted {
 pub(crate) struct Runtime {
     settings: Settings,
     backend: Option<Backend>,
+    published: PublishedConfig,
     closing: bool,
 }
 
 impl Runtime {
     pub(crate) fn start(settings: Settings, safe_mode: bool) -> io::Result<Self> {
         let backend = Backend::start(&settings, safe_mode)?;
+        let published = PublishedConfig::default();
+        published.set(Some(backend.configuration.clone()));
         Ok(Self {
             settings,
             backend: Some(backend),
+            published,
             closing: false,
         })
     }
 
-    pub(crate) fn config(&self) -> Option<&RuntimeConfig> {
-        self.backend.as_ref().map(|backend| &backend.configuration)
+    pub(crate) fn published_config(&self) -> PublishedConfig {
+        self.published.clone()
     }
 
-    pub(crate) fn restart(&mut self, reason: RestartReason) -> io::Result<RuntimeRestarted> {
+    pub(crate) fn restart(
+        &mut self,
+        reason: RestartReason,
+    ) -> io::Result<(RuntimeRestarted, Option<io::Error>)> {
         if self.closing {
             return Err(io::Error::other("DAAM is exiting"));
         }
+        let mut previous = None;
         if let Some(backend) = self.backend.take() {
-            backend.stop(ShutdownReason::Restart)?;
+            previous = Some(if backend.safe_mode {
+                RestartReason::SafeMode
+            } else {
+                RestartReason::Restart
+            });
+            if let Err(error) = backend.stop(ShutdownReason::Restart) {
+                self.published.set(None);
+                return Err(error);
+            }
         }
-        let safe_mode = matches!(reason, RestartReason::SafeMode);
-        self.backend = Some(Backend::start(&self.settings, safe_mode)?);
-        Ok(RuntimeRestarted { reason })
-    }
-
-    pub(crate) fn export_diagnostics(&self) -> io::Result<String> {
-        let config = self
-            .config()
-            .ok_or_else(|| io::Error::other("DAAM backend is unavailable"))?;
-        shutdown::export_diagnostics(config.port, &config.auth_token)
+        // Publish only a ready replacement, keeping config reads independent of lifecycle I/O.
+        let replacement = start_replacement(reason, previous, |mode| {
+            Backend::start(&self.settings, matches!(mode, RestartReason::SafeMode))
+        });
+        match replacement {
+            Ok((backend, reason, warning)) => {
+                self.published.set(Some(backend.configuration.clone()));
+                self.backend = Some(backend);
+                Ok((RuntimeRestarted { reason }, warning))
+            }
+            Err(error) => {
+                self.published.set(None);
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn close(&mut self) -> io::Result<()> {
         self.closing = true;
+        self.published.set(None);
         if let Some(backend) = self.backend.take() {
             backend.stop(ShutdownReason::AppExit)?;
         }
@@ -100,9 +141,31 @@ impl Runtime {
     }
 }
 
+fn start_replacement<T>(
+    requested: RestartReason,
+    previous: Option<RestartReason>,
+    mut start: impl FnMut(RestartReason) -> io::Result<T>,
+) -> io::Result<(T, RestartReason, Option<io::Error>)> {
+    match start(requested) {
+        Ok(backend) => Ok((backend, requested, None)),
+        Err(error) => {
+            let Some(previous) = previous else {
+                return Err(error);
+            };
+            match start(previous) {
+                Ok(backend) => Ok((backend, previous, Some(error))),
+                Err(recovery) => Err(io::Error::other(format!(
+                    "DAAM backend restart failed: {error}. Recovery failed: {recovery}"
+                ))),
+            }
+        }
+    }
+}
+
 struct Backend {
     job: win_process::Job,
     configuration: RuntimeConfig,
+    safe_mode: bool,
 }
 
 impl Backend {
@@ -145,6 +208,7 @@ impl Backend {
                 dev_mode: settings.dev_mode,
                 protocol_version: PROTOCOL,
             },
+            safe_mode,
         })
     }
 
@@ -252,6 +316,51 @@ mod tests {
                 serde_json::json!({"reason": value})
             );
         }
+    }
+
+    #[test]
+    fn failed_restart_recovers_the_previous_mode_and_reports_the_original_error() {
+        let mut attempted = Vec::new();
+        let (backend, actual, warning) = start_replacement(
+            RestartReason::SafeMode,
+            Some(RestartReason::Restart),
+            |mode| {
+                attempted.push(matches!(mode, RestartReason::SafeMode));
+                if attempted.len() == 1 {
+                    return Err(io::Error::other("replacement did not start"));
+                }
+                Ok("ready backend")
+            },
+        )
+        .unwrap();
+        assert_eq!(attempted, [true, false]);
+        assert_eq!(backend, "ready backend");
+        assert_eq!(
+            serde_json::to_value(RuntimeRestarted { reason: actual }).unwrap(),
+            serde_json::json!({"reason": "restart"})
+        );
+        assert_eq!(warning.unwrap().to_string(), "replacement did not start");
+    }
+
+    #[test]
+    fn recovery_cannot_publish_a_failed_backend_and_tray_can_retry() {
+        let error = start_replacement::<()>(
+            RestartReason::Restart,
+            Some(RestartReason::SafeMode),
+            |mode| match mode {
+                RestartReason::Restart => Err(io::Error::other("start failed")),
+                RestartReason::SafeMode => Err(io::Error::other("fallback failed")),
+            },
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("start failed"));
+        assert!(error.to_string().contains("fallback failed"));
+        let (backend, reason, warning) =
+            start_replacement(RestartReason::SafeMode, None, |_| Ok("ready backend")).unwrap();
+        assert_eq!(backend, "ready backend");
+        assert!(matches!(reason, RestartReason::SafeMode));
+        assert!(warning.is_none());
     }
 
     #[test]

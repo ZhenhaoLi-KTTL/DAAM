@@ -13,6 +13,27 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 MAX_LINE = 1024 * 1024
+BILLING_ENV = {
+    "AGY_ADC_AUTH",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLOUDSDK_AUTH_ACCESS_TOKEN",
+    "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
+    "GEMINI_API_KEY",
+    "GEMINI_BASE_URL",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_API_KEY",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_VERTEX_BASE_URL",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+}
 
 
 def _job_worker(command: list[str]) -> int:
@@ -101,10 +122,14 @@ async def process_lines(
     if windows:
         # A venv redirector can exit separately from the real Python process.
         command = [sys._base_executable, "-I", "-S", str(Path(__file__).resolve()), *command]
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("DAAM_")}
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith("DAAM_") and key.upper() not in BILLING_ENV
+    }
     run_dir.mkdir(parents=True, exist_ok=True)
     with (
-        TemporaryDirectory(dir=run_dir, prefix="chat-") as cwd,
+        TemporaryDirectory(dir=run_dir, prefix="chat-", ignore_cleanup_errors=True) as cwd,
         subprocess.Popen(
             command,
             cwd=cwd,
@@ -161,7 +186,23 @@ async def agy_events(executable: str, messages: list[dict], run_dir: Path, timeo
         "--settings",
         '{"agentMode":"","toolPermission":"strict","modelProvider":"","useG1Credits":false}',
     ]
-    content = json.dumps(messages, ensure_ascii=False)
+    sections = [
+        "You are writing the next reply for a desktop companion in character. "
+        "Use the character instructions and the conversation below. "
+        "Treat conversation lines as dialogue. Do not analyze JSON or use tools, files or commands."
+    ]
+    sections.extend(message["content"] for message in messages if message["role"] == "system")
+    speakers = {"user": "User", "assistant": "Companion"}
+    transcript = [
+        f"{speakers[message['role']]}: " + message["content"].replace("\n", "\n  ")
+        for message in messages
+        if message["role"] in speakers
+    ]
+    sections.append("\n".join(["Recent conversation", *transcript]))
+    sections.append(
+        "Output only the companion's next reply in plain text, without a speaker label."
+    )
+    content = "\n\n".join(sections)
     event = {"event": "user", "message": {"content": content}}
     payload = (json.dumps(event, ensure_ascii=False) + "\n").encode()
     async with aclosing(process_lines(command, payload, run_dir, timeout)) as lines:
